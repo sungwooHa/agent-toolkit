@@ -6,10 +6,16 @@ repo="$(cd "$package/../.." && pwd -P)"
 agent_dir="${CODEX_HOME:-$HOME/.codex}/agents"
 sources=(
   "$repo/skills/intent-alignment"
-  "$repo/agents/intent_partner.toml"
-  "$repo/agents/intent_interviewer.toml"
+  "$repo/skills/intent-alignment/agents/intent_partner.toml"
+  "$repo/skills/intent-alignment/agents/intent_interviewer.toml"
 )
 parents=("$HOME/.agents/skills" "$agent_dir" "$agent_dir")
+
+# Only repair stale role links made by an earlier installer in this clone.
+legacy_role() {
+  [[ "$1" == "$agent_dir/"* && -L "$1" && ! -e "$1" &&
+     "$(readlink "$1")" == "$repo/agents/${1##*/}" ]]
+}
 
 # Check all three destinations before creating any links.
 for i in "${!sources[@]}"; do
@@ -20,6 +26,7 @@ for i in "${!sources[@]}"; do
     exit 1
   fi
   if [[ -L "$dest" && "$dest" -ef "$src" ]]; then continue; fi
+  if legacy_role "$dest"; then continue; fi
   if [[ -e "$dest" || -L "$dest" ]]; then
     echo "기존 항목을 보존했습니다. 설치하려면 먼저 이 경로를 옮겨 주세요: $dest" >&2
     exit 1
@@ -31,6 +38,10 @@ for i in "${!sources[@]}"; do
   parent="${parents[i]}"
   dest="$parent/${src##*/}"
   if [[ -L "$dest" && "$dest" -ef "$src" ]]; then continue; fi
+  if legacy_role "$dest"; then
+    ln -sfn "$src" "$dest"
+    continue
+  fi
   mkdir -p "$parent"
   ln -s "$src" "$parent/"
 done
