@@ -10,6 +10,8 @@ Addy Osmani가 만든 요구사항 인터뷰 스킬입니다. Node.js와 npm이 
 npx skills add addyosmani/agent-skills --skill interview-me --agent claude-code --yes
 ```
 
+이 도구 모음에서는 막연한 불편을 실제 장면으로 좁힐 때 활용합니다. 예를 들어 “예약이 불편하다는 말만 들었어. 내가 놓친 사정을 떠올릴 수 있게 마지막으로 막힌 장면부터 하나씩 물어봐 줘”라고 요청하세요. “고객이 달력을 닫기 직전에 무엇을 확인하려 했나요?”라는 질문에 “점심이 끝나기 전에 돌아올 수 있는지요”라고 답하면, 화면 개편 전에 소요 시간부터 살펴볼 이유가 생깁니다. 확인한 목적은 다음 스킬에 넘깁니다. [예약 화면 조합 예시](skill-workflows.md)
+
 MIT, Copyright (c) 2025 Addy Osmani. [공식 스킬](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/skills/interview-me/SKILL.md) · [설치 안내](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/README.md) · [동봉 저작권 고지](licenses/interview-me-MIT.txt) · [공식 라이선스](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/LICENSE)
 
 ## in-your-own-words

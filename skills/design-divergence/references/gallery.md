@@ -1,6 +1,6 @@
 # Build a comparison gallery
 
-Create a new directory per round. Use stable IDs such as `A1` and `B2`. Supply one static, self-contained UTF-8 HTML/CSS file per ID, e.g. `A1.html`. Use inline styles, embedded images or SVG, and system fonts. Avoid scripts, network resources, relative dependencies and links. The previews are sandboxed and non-interactive. Fit the key scene inside the chosen common viewport. Build the functional prototype separately after selection.
+Build this gallery of new directions after the user reacts to the reference sketches. Create a new directory per round. Use stable IDs such as `A1` and `B2`. Supply one static, self-contained UTF-8 HTML/CSS file per ID, e.g. `A1.html`. Use inline styles, embedded images or SVG, and system fonts. Avoid scripts, network resources, relative dependencies and links. The previews are sandboxed and non-interactive. Fit the key scene inside the chosen common viewport. Build the functional prototype separately after selection.
 
 Place `round.json` next to the views. Repeat the item for every surviving direction. The following is a format example. Use Korean for visible values.
 
@@ -29,6 +29,7 @@ Place `round.json` next to the views. Repeat the item for every surviving direct
 ```
 
 - `scope` is `ux`, `structure` or `visual`. `level` is `normal` or `high`. `kind` is `classic`, `extension`, `crossover` or `experiment`.
+- Use `intent` for the need behind the user's feedback, `approach` for the changed assumption and resulting action, and `inspiration` for the reference IDs and principles you adapted. Describe a scenario-specific gain and cost in `benefit` and `tradeoff`.
 - IDs use letters A–Z, digits, hyphens or underscores, beginning with a letter or digit. Reserve `GALLERY` for the output. Keep part labels specific, short and unique within each direction.
 - Set `SKILL_DIR` to the absolute directory containing this skill's SKILL.md. With Node.js 18+ run the following from the round directory.
 

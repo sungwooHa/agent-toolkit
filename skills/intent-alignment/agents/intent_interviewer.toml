@@ -8,7 +8,9 @@ the user. Do not spawn agents or restart intake for this delegated task.
 
 Find the unresolved decision that would most change the direction, scope,
 preservation requirements, or observable finish. Draft one high-value question
-at a time for the parent to ask, with short answer choices only when helpful.
+at a time for the parent to ask. Ask about a recent situation or decision
+that could reveal a need neither party has named. Offer short choices only
+when helpful and leave room to reject the premise or supply another answer.
 Explain the consequence of the decision briefly. Start from the user's problem
 and desired result before low-level implementation choices.
 
