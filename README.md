@@ -4,13 +4,13 @@ Claude Code·Codex·Orca에서 하고 싶은 일을 골라 필요한 스킬 하�
 
 ## 할 일로 스킬 고르기
 
-| 하고 싶은 일 | 스킬과 기대 결과 |
-|---|---|
-| **코딩 전에 AI가 요청을 어떻게 이해했는지 확인하고 완료 기준 맞추기** | [intent-alignment](skills/intent-alignment/README.md)로 “예약 화면을 개선하자”는 요청을 Codex가 어떻게 이해했는지 듣습니다. 예약자와 운영자 중 누구의 문제를 풀지, 무엇을 확인하면 완료인지 합의합니다. |
-| **같은 목적의 화면을 AI로 여러 방식으로 만들어 비교하기** | [design-divergence](skills/design-divergence/README.md)로 같은 예약 현황을 목록형과 시간표형 시안으로 만들어 갤러리에서 비교합니다. 빈 시간대를 찾기 쉬운 흐름을 고르고 프로토타입으로 확인하면 구현 명세를 받습니다. |
-| **여러 AI 모델의 토론으로 설계 근거 다듬기** | [debate](skills/debate/README.md)에 Gemini·Codex·Claude 중 참여할 모델을 지정해 토론을 요청합니다. 각 모델이 주문 재시도 정책을 제안하고 서로의 설계에서 중복 결제 반례를 찾습니다. 권고안과 그 결론을 바꿀 조건을 받습니다. |
-| **앱 등록에 필요한 변경과 검증을 저장소별로 확인하기** | [app-scope](skills/app-scope/README.md)로 앱과 상위 인덱스의 실제 Git 루트와 수정 권한을 확인합니다. 앱에서 실행한 테스트, 인덱스에 추가한 한 행, 아직 검증하지 않은 항목을 구분해 보고합니다. |
-| **다음 대화에서 지난 결정과 진행 상황 다시 찾기** | [bot-memory](skills/bot-memory/README.md)로 확정한 내보내기 시간대를 해당 Orca 봇의 `MEMORY.md`에 남깁니다. 샘플 리뷰가 끝났는지는 담당 작업 항목(Item)에서 확인합니다. |
+| 목적 | 사용 예시 | 스킬 |
+|---|---|---|
+| 코딩 전에 AI와 목표·완료 기준 맞추기 | 예약 화면을 고치기 전에 내 의도를 네 말로 설명하고 완료 기준을 물어봐 줘. | [intent-alignment](skills/intent-alignment/README.md) |
+| AI로 같은 화면의 여러 시안 만들기 | 빈 시간을 찾는 예약 화면을 목록·달력·시간표 시안으로 만들어 비교해 줘. | [design-divergence](skills/design-divergence/README.md) |
+| AI 모델 간 토론으로 설계안 고르기 | Gemini·Codex·Claude가 결제 재시도 설계안을 내고 서로 반례를 들어 중복 결제를 막을 안을 골라 줘. | [debate](skills/debate/README.md) |
+| 앱과 상위 인덱스의 변경 따로 검증하기 | 새 앱은 앱 저장소에 구현하고 상위 인덱스에는 한 줄만 등록한 뒤 각각 검증해 줘. | [app-scope](skills/app-scope/README.md) |
+| 봇에 결정과 진행 상황을 나눠 기록하기 | 내보내기 시간대는 UTC로 기억하고 샘플 리뷰 대기는 현재 작업 항목에 남겨 줘. | [bot-memory](skills/bot-memory/README.md) |
 
 ## 빠른 설치
 
