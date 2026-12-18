@@ -10,7 +10,7 @@ Addy Osmani가 만든 요구사항 인터뷰 스킬입니다. Node.js와 npm이 
 npx skills add addyosmani/agent-skills --skill interview-me --agent claude-code --yes
 ```
 
-MIT, Copyright (c) 2025 Addy Osmani. [공식 스킬](https://github.com/addyosmani/agent-skills/blob/1d32b886c25d189b6dd6a455e76728bcaefb96b0/skills/interview-me/SKILL.md) · [설치 안내](https://github.com/addyosmani/agent-skills/blob/1d32b886c25d189b6dd6a455e76728bcaefb96b0/README.md) · [동봉 저작권 고지](licenses/interview-me-MIT.txt) · [공식 라이선스](https://github.com/addyosmani/agent-skills/blob/1d32b886c25d189b6dd6a455e76728bcaefb96b0/LICENSE)
+MIT, Copyright (c) 2025 Addy Osmani. [공식 스킬](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/skills/interview-me/SKILL.md) · [설치 안내](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/README.md) · [동봉 저작권 고지](licenses/interview-me-MIT.txt) · [공식 라이선스](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/LICENSE)
 
 ## in-your-own-words
 
@@ -21,7 +21,7 @@ claude plugin marketplace add https://github.com/cursor/plugins.git
 claude plugin install pstack@cursor-plugins
 ```
 
-MIT, Copyright (c) 2026 Lauren Tan. [공식 스킬](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/in-your-own-words/SKILL.md) · [설치 안내](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/README.md#install) · [공식 라이선스](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/LICENSE)
+MIT, Copyright (c) 2026 Lauren Tan. [공식 스킬](https://github.com/cursor/plugins/blob/afb86ec1a63782b2fbf7c7baa77753f5b232135d/pstack/skills/in-your-own-words/SKILL.md) · [설치 안내](https://github.com/cursor/plugins/blob/afb86ec1a63782b2fbf7c7baa77753f5b232135d/pstack/README.md#install) · [공식 라이선스](https://github.com/cursor/plugins/blob/afb86ec1a63782b2fbf7c7baa77753f5b232135d/pstack/LICENSE)
 
 ## grill-me
 
@@ -30,8 +30,7 @@ Matt Pocock의 플러그인은 설계 결정을 질문으로 점검합니다. �
 **Claude Code**
 
 ```bash
-claude plugin marketplace add https://github.com/mattpocock/skills.git
-claude plugin install mattpocock-skills@mattpocock
+claude plugin install mattpocock-skills@claude-plugins-official
 ```
 
 **Codex**
