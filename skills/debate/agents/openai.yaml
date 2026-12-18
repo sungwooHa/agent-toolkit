@@ -1,0 +1,6 @@
+interface:
+  display_name: "교차 토론"
+  short_description: "독립 발제와 익명 상호 검토로 반례를 확인하고 권고안을 정합니다"
+  default_prompt: "$debate로 가상 작업 큐의 재시도 정책을 토론하고 결론을 뒤집을 반례를 제시해 줘."
+policy:
+  allow_implicit_invocation: false
