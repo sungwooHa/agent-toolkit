@@ -5,9 +5,9 @@ description: "Align a new action request with the user before execution: interpr
 
 # Intent Alignment
 
-> **요청 예시** “당직 인계 시간을 줄이고 싶어. 착수 전에 범위를 맞추자.”
+> **요청 예시** “고객이 예약 달력에서 나가 버려. 달력을 고치기 전에 어떤 결정을 못 하고 나가는지 나와 짚어 줘.”
 >
-> **기대 결과** 인수 확인과 장애 해결 중 어느 시점을 기준으로 삼을지 질문하고, 합의한 목표와 완료 기준을 다음 작업에 넘긴다.
+> **기대 결과** 달력 개편이 풀려는 문제를 되짚고, 실제로 이탈한 장면을 물어본다. 그 답에서 더 적합한 접근을 찾고 합의한 목표와 완료 기준을 다음 작업에 넘긴다.
 
 Make the user's intended outcome the starting point. The main agent owns one
 conversation with the user and coordinates two advisory roles:
@@ -52,13 +52,16 @@ invoke the separate explicit-only `grill-me` skill.
 1. Read the current conversation and established user choices. Inspect only the
    small amount of existing guidance or state needed to avoid asking known facts.
    Do not treat permission for reading as a reason for broad exploration.
-2. Reflect the desired result briefly, distinguish inference from fact, and give
-   a recommended direction with a concrete reason. Offer alternatives only when
-   they materially affect that result. Do not silently adopt a proposed mechanism
-   as the goal or reinterpret an explicit constraint away.
-3. Ask the highest-impact unresolved question, usually one at a time. Use the
-   available question tool for concise choices when useful. Keep language suited
-   to the task; everyday requests do not need a software-spec interview.
+2. Reflect the underlying purpose in the user's terms. Separate what they
+   observed from your interpretation. When useful, surface a different way to
+   understand the problem and explain how it would change the work. For example,
+   a customer leaving a calendar might already know the date but need to know
+   whether a visit fits before another commitment. Treat this as a hypothesis.
+3. Ask one question whose answer can distinguish the plausible readings. Ground
+   it in an actual moment or decision, e.g. “마지막으로 고객이 달력을 닫았을 때,
+   그 직전에 확인하려던 건 무엇이었나요?” Let the user correct the premise or
+   supply a possibility you missed. Offer choices only when they help answer
+   that question. Skip questions when the request already settles it.
 4. Wait for answers that establish the direction. A recommendation, silence,
    elapsed time, empty tool result, or preselected answer is not user agreement.
    While direction is unresolved, do not modify files or data, draft the requested
