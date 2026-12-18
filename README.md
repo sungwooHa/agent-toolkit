@@ -7,8 +7,8 @@ Claude Code·Codex·Orca에서 하고 싶은 일을 골라 필요한 스킬 하�
 Git, Bash, Python 3가 필요합니다. 예를 들어 Codex에서 목표와 완료 기준을 먼저 합의하려면 다음 명령으로 스킬과 두 자문 역할을 연결하세요.
 
 ```bash
-git clone https://github.com/sungwooHa/agent-toolkit-public.git
-cd agent-toolkit-public
+git clone https://github.com/sungwooHa/agent-toolkit.git
+cd agent-toolkit
 ./install.sh --agent codex intent-alignment
 ```
 

@@ -11,8 +11,8 @@
 Git, Bash, Python 3와 저장소 읽기 권한이 필요합니다. 처음이라면 보관할 위치에서 다음 두 줄을 실행하세요.
 
 ```bash
-git clone https://github.com/sungwooHa/agent-toolkit-public.git
-cd agent-toolkit-public
+git clone https://github.com/sungwooHa/agent-toolkit.git
+cd agent-toolkit
 ```
 
 이미 클론했다면 그 폴더로 이동하세요. 아래 설치 명령은 모두 저장소 루트에서 실행합니다.
@@ -28,7 +28,7 @@ cd agent-toolkit-public
 **에이전트에게 설치를 맡길 때**
 
 ```text
-sungwooHa/agent-toolkit-public 클론을 준비하고 Claude Code에 design-divergence 스킬을 설치해 줘.
+sungwooHa/agent-toolkit 클론을 준비하고 Claude Code에 design-divergence 스킬을 설치해 줘.
 저장소 루트에서 다음 명령을 실행해 줘.
 ./install.sh --agent claude design-divergence
 ```
@@ -44,7 +44,7 @@ sungwooHa/agent-toolkit-public 클론을 준비하고 Claude Code에 design-dive
 **에이전트에게 설치를 맡길 때**
 
 ```text
-sungwooHa/agent-toolkit-public 클론을 준비하고 Codex에 design-divergence 스킬을 설치해 줘.
+sungwooHa/agent-toolkit 클론을 준비하고 Codex에 design-divergence 스킬을 설치해 줘.
 저장소 루트에서 다음 명령을 실행해 줘.
 ./install.sh --agent codex design-divergence
 ```
