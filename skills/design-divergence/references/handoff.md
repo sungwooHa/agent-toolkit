@@ -1,10 +1,20 @@
 # From a choice to implementation
 
-## Before confirmation
+## Reconcile the choice before building
 
-Use the selected parts and decisions to build a standalone, runnable prototype in the task workspace. Keep an explicit map from original IDs to the final behavior. Implement the core interaction with plausible local data. A gallery thumbnail is insufficient. Include the relevant happy path and a way to recover from an invalid action or undo a change. Match the intended persistence boundary. Label simulated integrations.
+Keep the gallery summary and the user's subsequent words together. A bookmark records interest. Identify the chosen base and resolve later edits in order. If the latest instruction conflicts with a locked constraint, ask about that conflict. Preserve earlier rounds under their original IDs.
 
-Use the project's browser QC workflow when available. Run the task from its normal entry point, observe the changed state, leave and return, and test recovery. Record actual viewport, input, backend or fixture and failures. Report what the user can try and where. Ask about the working result if it has not been confirmed. A request to change it reopens that part only.
+Give the implementer the actual base and donor HTML or images, with links or relative paths that work from the handoff. Open the package from the recipient's context and verify the files resolve or have the recipient confirm access. If an original is missing, mark the affected comparison unverified and obtain the original before claiming it matches.
+
+Use one row per selection or constraint. For example:
+
+| Source and original location | Latest decision and reason | Destination to check |
+| --- | --- | --- |
+| A1 whole screen, booking list | Keep start-time order so visitors can scan | Compare order and navigation to A1 |
+| B2, end time under each start time | Move to the right of the same row, visible before selection | Compare both time labels in every row at the target widths |
+| Existing booking shell, back control | Return to the list with the pending choice | Leave, re-enter and read the choice |
+
+Inspect each row against the rendered result. Record match, discrepancy or unverified, including what caused an omission, the correction and its retest. Attach the revised screen for confirmation. Then [exercise the interactive prototype](interaction.md) and seek confirmation of the working result.
 
 ## After confirmation
 
