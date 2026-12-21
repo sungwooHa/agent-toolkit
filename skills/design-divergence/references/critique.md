@@ -1,0 +1,10 @@
+# Review the rendered work before showing it
+
+Apply this minimum review to the first-turn sketches, the second-turn candidates and any revised selection. It can run without external skills. Render at a legible size with the same facts and state. A small HTML sketch is enough. For a text wireframe, inspect the displayed layout and label unresolved visual details. When rendering is unavailable, mark visual review unverified.
+
+1. Start at the user's entry point. Identify the decision, the information needed for it, and the next action. Look for competing headlines, labels that repeat the control, ornamental badges and empty copy. Remove or change anything that makes the task harder.
+2. Compare the shell, real components, tokens, language and return path against the project baseline. Inspect hierarchy, alignment, type, contrast, focus, long labels, constrained widths and relevant failure states. A sketch should let a user predict the consequence of the action. Verify the behavior later in the click prototype.
+3. Make a separate critique pass against the brief and screenshots with candidate names, family labels and author rationale hidden. Use a fresh reviewer if available and authorized. When working alone, record the blinded self-review and the absence of an independent reviewer. Name the screen location, observed problem, consequence and retest result. A design tool's recommendation alone cannot pass the view.
+4. Compare the closest pair. What does someone see or do differently, and what do they give up? Reject cosmetic clones and broken constraints. Keep unusual solutions with a clear benefit. Require every explicit selection or exclusion to hold, using the latest decision.
+
+Show the passing sketches or gallery entries. Keep rejected attempts and reasons in the working record. If every candidate fails, use the common cause to change the hypothesis and try **one** new batch. If that also fails, stop before publishing a gallery. Explain what failed, which assumption needs to change and what evidence would allow another attempt. Record any gaps in rendering, independent review or input-device coverage.

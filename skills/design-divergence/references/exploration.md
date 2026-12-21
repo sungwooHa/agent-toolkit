@@ -22,8 +22,6 @@ For a host preparing dinner service, compare a chronological booking list, a cap
 - Before stopping, check the least explored permissible axis and challenge the strongest implicit assumption. Continue while a new batch yields useful choices within budget. If a fresh attempt adds no defensible alternative after coverage, stop and say what repeated. If a budget stopped exploration, say so. Report a shortfall honestly when a requested count would require duplicates.
 - For calibration across domains, compare cumulative attempts at 5, 10, 20, 30 and 40 when requested. Record unique survivors, new choices since the previous checkpoint, rejection reasons and uncovered axes. These are diagnostic checkpoints, never mandatory output counts or proven limits.
 
-## Keep both quality gates
+## Curate the comparison
 
-**Individual craft.** Apply available `unslop` and UI UX Pro Max skills, and applicable Apple Human Interface Guidelines for the target platform when accessible. Do not install missing tools or claim a review you did not run. Independently review every view at its intended size. Check the primary action, realistic copy, hierarchy, spacing, typography, contrast, focus and error recovery where applicable. Check long labels and constrained layouts. Remove decoration that obscures the task. Keep intentional departures that help it. Fix and recheck weak views regardless of family.
-
-**Set diversity.** Hide names and compare the rendered views again. Could a person tell why they would choose one over its nearest neighbor? Can they still perform the same test task? Reject cosmetic clones, impossible concepts and violations of frozen constraints. Keep a brief decision record for the next round.
+Run [the rendered critique](critique.md) before either presentation. Use the same data, starting point and task across the surviving views. Give each a concrete choice to test, for example “Which session ends before noon?” Record the actual family mix and why a distinct option or a requested count did not survive. After feedback, capture what the user discovered and the reason they actually gave for a choice. Leave unanswered questions open.

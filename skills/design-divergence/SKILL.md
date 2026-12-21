@@ -21,9 +21,13 @@ Reuse the project's brief or any prior interview answers. If a material decision
 
 Respect a requested scope. Offer **보통** or **높음** if intensity is open. Explain that high devotes about half the exploration to experiments. Keep any supplied count or time budget in view. Otherwise choose the count by novelty. If the brief is already sufficient, proceed within it. Resume at the relevant stage on follow-ups.
 
+Read [project context](references/project-context.md) to distinguish a new product, existing feature or redesign. For an existing surface, inspect the actual components, tokens and entry/return journey. Carry the evidence, constraints and gaps into both turns.
+
 ## 2. First design turn — references and sketches
 
-Research real examples from the same domain and from another field facing a related constraint. Open the relevant product page, documentation or supplied material. For each example give it an ID, link to the source, state what you observed and which principle transfers. Beside it, draw a small original sketch of **this task** using the same scenario and data. A labeled text wireframe or short screen sequence is enough. Make the user's next action visible. Keep observed behavior and your own adaptation distinguishable.
+Research real examples from the same domain and another field facing a related constraint. Open the original product page, official documentation or supplied material. Link to external originals and draw your own adaptation. Give each example a stable reference ID, source link, observed behavior and transferable principle. Pair it with a small original, rendered sketch of **this task** using the same scenario and data. Show what the user would see and do. Separate observation from adaptation.
+
+Use [exploration](references/exploration.md) from the first sketches. The normal starting mix is classic, extension, crossover and experiment at 2:3:3:2. Pick [specialists](references/specialists.md) only for a concrete need. Apply [rendered critique and curation](references/critique.md) before sharing the pairs. Retain the critique evidence even on the first turn.
 
 If access fails, say which evidence is missing. Use what you could inspect. If none is available, ask for an accessible reference or offer a clearly labeled hypothetical sketch. Never invent sources, observations or inspections.
 
@@ -34,10 +38,10 @@ End this turn with the pairs and an invitation to say what helped, felt awkward 
 1. Briefly interpret why a detail mattered. Distinguish preferences you inferred from explicit exclusions, required elements and locked scope. For example, “빈 시간이 한눈에 보여서 좋아” may value seeing availability without scanning a full day. It does not lock in a calendar. Ask one focused question only if competing readings would materially change the outcome.
 2. Use the **whole reference pool**, including unselected examples, for every new direction. Combine or transform principles wherever they help. Respect explicit choices about what to retain or exclude in every candidate. A bookmark records interest, and an unmarked example is still available. Do not confine this freedom to one bonus concept.
 3. Read [exploration.md](references/exploration.md). Produce multiple distinct new solutions to the same test task. For each, identify the assumption it changes, the feedback and reference principles behind it, the concrete benefit and what becomes harder. Remove near-duplicates and build the survivors as HTML/CSS views. Keep scope, coverage, actual mix, discarded overlaps, stopping reason and checks in a short record.
-4. Review each rendered view for craft and the collection for diversity. Follow [gallery.md](references/gallery.md) to build and test comparison, zoom and selection. Give the user the gallery location and a task to try that reveals the tradeoffs. Let them choose a direction, specify parts, or explore further.
+4. Apply the [same critique](references/critique.md) to the new renders. Check every required element and exclusion in each candidate. Build the [gallery](references/gallery.md) from passing entries. Test comparison, zoom and selection. Share the gallery location and a task that reveals the tradeoffs. Invite a pick by ID, a combination of parts or further exploration. Ask which difference changed their choice or surprised them, and record the actual reason when given.
 
 ## 4. Refine, prototype and hand off
 
 Respect an explicit choice or combination. Track IDs and required parts across rounds, use a fresh directory and IDs for each round, and preserve earlier options. A request to refine a chosen direction reopens only the affected axes.
 
-Once a direction is chosen, follow [handoff.md](references/handoff.md). Build a separate interactive prototype, exercise the core journey and seek confirmation on the working result. When the user confirms, deliver the matching prototype and implementation notes. Stop at handoff.
+Use [handoff](references/handoff.md) to reconcile the base, borrowed elements and latest changes against the actual views. After confirming the baseline, follow [interaction](references/interaction.md) for the click prototype, recovery and re-entry. Deliver matching implementation notes when the user confirms the working result. Stop at handoff.
