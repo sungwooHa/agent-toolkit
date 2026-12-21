@@ -20,7 +20,7 @@ For a host preparing dinner service, compare a chronological booking list, a cap
 When the environment supports subagents, parallel workers or multiple models, use parallel isolated workers as the default:
 
 - Give each worker an **isolated context** containing only the brief, the locked project baseline, the Stage 1 common minimum guard below, and its own assigned family, hypothesis and [specialist lens](specialists.md). Do not share sibling drafts across workers before generation completes.
-- Distribute workers across **different models** (when available) and **different hypotheses/lenses** so candidates diverge structurally instead of converging on one model's habits.
+- Distribute workers across **different models** (when available) and **different hypotheses/lenses** so candidates diverge meaningfully along the unlocked axes instead of converging on one model's habits.
 - After generation, run the [Stage 3 independent blind slop gate](critique.md) with a separate critic (ideally a different model) who never sees author, model, skill or family labels.
 
 ### Tier 2 (Fallback): Single-agent strict isolation
@@ -28,7 +28,7 @@ When the environment supports subagents, parallel workers or multiple models, us
 When multi-worker dispatch is unavailable, never generate several similar screens in one breath:
 
 - Lock one hypothesis, family, mechanism and reference lens per attempt before drafting.
-- Before starting the next candidate, explicitly name which structural, behavioral or information assumption changes compared to all previous drafts.
+- Before starting the next candidate, explicitly name what changes along the unlocked axes compared to all previous drafts: a structural, behavioral or information assumption in **UX** or **Structure** scope, or a distinct shift in art direction, emphasis, hierarchy or legibility in **Visual** scope.
 - Record in the round ledger that multi-worker/multi-model isolation was unavailable, and perform a dedicated blinded self-review pass on the rendered outputs before publishing.
 
 ## Stage 1 — Pre-generation common minimum guard
@@ -54,7 +54,7 @@ Every worker (and every single-agent pass) MUST obey this guard before generatin
 
 ## Structural floors, not fixed quotas
 
-Do **not** assign arbitrary fixed quotas (such as "always produce 30 screens") and never pad a round with cosmetic clones that only swap colors, fonts or copy. Instead, hold **structural floors** so exploration does not shrink into 3–4 timid variations:
+Do **not** assign arbitrary fixed quotas (such as "always produce 30 screens") and never pad a round with cosmetic clones (surface-only swaps in UX/Structure scope, or near-identical tweaks without a distinct visual tradeoff in Visual scope). Instead, hold **structural floors** so exploration does not shrink into 3–4 timid variations:
 
 - **Initial raw-material round (Round 1):** After removing duplicates, AI Slop and broken views, keep **at least 8–12 distinct passing raw materials** — covering all 4 families (`classic`, `extension`, `crossover`, `experiment`) with **at least 2–3 distinct hypotheses/workers per family**.
 - **Each synthesis & re-divergence round (Round 2+):** Keep **at least 4–6 distinct passing candidates** per round, intentionally spanning:
