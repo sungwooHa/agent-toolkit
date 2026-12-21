@@ -29,6 +29,7 @@ header { position:sticky; top:0; background:var(--paper); z-index:1; border-bott
 .brand svg { color:var(--accent); width:28px; height:28px }
 .intro { padding:36px 0 28px }
 .meta,.intro p,details,dt,#status { color:var(--quiet); font-size:15px }
+.carried { margin-top:8px; padding-left:12px; border-left:2px solid var(--line); font-size:14px }
 #grid { display:grid; gap:44px 32px; grid-template-columns:repeat(2,minmax(0,1fr)); padding-bottom:64px }
 article { min-width:0; border-top:1px solid var(--line); padding-top:16px }
 article .row { margin-bottom:8px }
@@ -40,8 +41,10 @@ article .view:hover { outline-color:var(--accent) }
 iframe { display:block; border:0; pointer-events:none; transform-origin:top left }
 .zoom { padding:0 4px 0 8px; border:0; background:transparent; cursor:zoom-in; font-size:14px; white-space:nowrap }
 .zoom:hover { color:var(--accent); text-decoration:underline }
-.intent { margin:16px 0 4px; font-weight:600 }
-summary { width:fit-content; padding:8px 0 }
+.memo { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin:14px 0 6px; font-size:15px }
+.memo dt { font-weight:600 }
+.memo dd:first-of-type { font-weight:600 }
+summary { width:fit-content; padding:6px 0 }
 dl { display:grid; grid-template-columns:auto 1fr; gap:4px 16px; margin-bottom:12px }
 dd { color:var(--ink) }
 .parts { flex-wrap:wrap; margin-top:12px }
@@ -86,6 +89,7 @@ textarea { width:100%; height:180px; resize:vertical; border:1px solid var(--lin
     <div id="meta" class="meta"></div>
     <h1></h1>
     <p id="reason"></p>
+    <p id="carried" class="carried" hidden></p>
   </div>
   <div id="grid"></div>
 </main>
@@ -119,13 +123,22 @@ const storageKey = 'design-divergence:<!--KEY-->';
 const kind = {classic:'정석', extension:'확장', crossover:'이종 결합', experiment:'실험'};
 const scope = {ux:'UX 재해석', structure:'정보 구조', visual:'시각적 표현'};
 const level = {normal:'보통', high:'높음'};
+const roundLabel = round.round == null
+  ? ''
+  : (typeof round.round === 'number' ? '라운드 ' + round.round : round.round);
 const root = document.documentElement.style;
 root.setProperty('--ratio', width + '/' + height);
 root.setProperty('--full', width + 32 + 'px');
-document.title = round.title + ' · 시안 비교';
+document.title = (roundLabel ? roundLabel + ' · ' : '') + round.title + ' · 시안 비교';
 $('h1').textContent = round.title;
-$('#meta').textContent = [scope[round.scope], '발산 강도 ' + level[round.level], items.length + '개 시안'].join('  /  ');
+const metaParts = [scope[round.scope], '발산 강도 ' + level[round.level], items.length + '개 시안'];
+if (roundLabel) metaParts.unshift(roundLabel);
+$('#meta').textContent = metaParts.join('  /  ');
 $('#reason').textContent = round.reason;
+if (round.carriedNotes) {
+  $('#carried').textContent = '이전 라운드 반영: ' + round.carriedNotes;
+  $('#carried').hidden = false;
+}
 
 function element(tag, text, cls) {
   const node = document.createElement(tag);
@@ -196,12 +209,23 @@ const cards = items.map(item => {
   zoom.setAttribute('aria-label', item.id + ' 확대');
   zoom.onclick = view.onclick = () => expand(item);
   actions.append(element('span', kind[item.kind], 'kind'), zoom);
+
+  const memo = element('dl', '', 'memo');
+  for (const [label, text] of [['목적', item.purpose || item.intent], ['장점', item.benefit], ['한계', item.tradeoff]]) {
+    memo.append(element('dt', label), element('dd', text));
+  }
+
   const details = element('details');
   const list = element('dl');
-  for (const [label, text] of [['영감',item.inspiration], ['장점',item.benefit], ['한계',item.tradeoff]]) {
+  const detailRows = [['접근', item.approach], ['영감', item.inspiration]];
+  if (Array.isArray(item.basedOn) && item.basedOn.length) {
+    detailRows.push(['조합 출처', item.basedOn.join(', ')]);
+  }
+  for (const [label, text] of detailRows) {
     list.append(element('dt', label), element('dd', text));
   }
-  details.append(element('summary', '영감과 장단점'), list);
+  details.append(element('summary', '접근 방식과 출처'), list);
+
   const parts = element('div', '', 'parts');
   parts.setAttribute('role', 'group');
   parts.setAttribute('aria-label', item.id + ' 선택');
@@ -219,7 +243,7 @@ const cards = items.map(item => {
     parts.append(button);
     return {key, button, label};
   });
-  card.append(row, view, element('p', item.intent, 'intent'), element('p', item.approach), details, parts);
+  card.append(row, view, memo, details, parts);
   $('#grid').append(card);
   return {card, item, options};
 });
@@ -242,7 +266,8 @@ function update() {
   $('#filter').setAttribute('aria-pressed', onlyPicks);
   $('#filter').textContent = onlyPicks ? '전체 보기' : '선택만 보기';
   $('#review').textContent = '선택 정리' + (lines.length ? ' · ' + lines.length : '');
-  $('textarea').value = [round.title, ...lines].join('\n');
+  const summaryHeader = roundLabel ? roundLabel + ' · ' + round.title : round.title;
+  $('textarea').value = [summaryHeader, ...lines].join('\n');
   try { localStorage.setItem(storageKey, JSON.stringify([...selected])); } catch {}
 }
 $('#filter').onclick = () => { onlyPicks = !onlyPicks; update(); window.scrollTo(0, 0); };
