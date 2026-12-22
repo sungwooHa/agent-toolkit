@@ -2,7 +2,7 @@
 
 ## Sample by intent
 
-Write down a concrete test task and the real facts held constant across every candidate. For each candidate record one sentence predicting a difference the user can actually observe. Use the following family mix as starting proportions, adjusting for meaningful coverage while keeping the requested intensity visible:
+Write down a concrete test task and the real facts held constant across every candidate. For each candidate record one sentence predicting a difference the user can actually observe. For initial raw materials, use the following family mix as starting proportions, adjusting for meaningful coverage while keeping the requested intensity visible:
 
 | Family | Normal | High | Prompt |
 | --- | ---: | ---: | --- |
@@ -19,7 +19,7 @@ For a host preparing dinner service, compare a chronological booking list, a cap
 
 When the environment supports subagents, parallel workers or multiple models, use parallel isolated workers as the default:
 
-- Give each worker an **isolated context** containing only the brief, the locked project baseline, the Stage 1 common minimum guard below, and its own assigned family, hypothesis and [specialist lens](specialists.md). Do not share sibling drafts across workers before generation completes.
+- Give each worker an **isolated context** containing only the brief, the locked project constraints, the owner’s prior keeps and exclusions, the common minimum guard below and its assignment. For existing products include the critic’s original inventory, decision evidence and baseline discrepancies, starting in Round 1. For exploration, assign a family, hypothesis and [specialist lens](specialists.md). For a selected base, also supply its exact source and working journey, the same confirmed agreement revision the critic will receive (including prior keeps and exclusions), and the owner-authorized delta by ID. Start from a copy of that source. Share no sibling drafts; consult only authorized donor parts.
 - Distribute workers across **different models** (when available) and **different hypotheses/lenses** so candidates diverge meaningfully along the unlocked axes instead of converging on one model's habits.
 - After generation, run the [Stage 3 independent blind slop gate](critique.md) with a separate critic (ideally a different model) who never sees author, model, skill or family labels.
 
@@ -27,9 +27,9 @@ When the environment supports subagents, parallel workers or multiple models, us
 
 When multi-worker dispatch is unavailable, never generate several similar screens in one breath:
 
-- Lock one hypothesis, family, mechanism and reference lens per attempt before drafting.
-- Before starting the next candidate, explicitly name what changes along the unlocked axes compared to all previous drafts: a structural, behavioral or information assumption in **UX** or **Structure** scope, or a distinct shift in art direction, emphasis, hierarchy or legibility in **Visual** scope.
-- Record in the round ledger that multi-worker/multi-model isolation was unavailable, and perform a dedicated blinded self-review pass on the rendered outputs before publishing.
+- For exploration, lock one hypothesis, family, mechanism and reference lens per attempt. For an edit, copy the selected base and apply the authorized delta from the shared agreement.
+- When exploring alternatives, before starting the next candidate, explicitly name what changes along the unlocked axes compared to all previous drafts: a structural, behavioral or information assumption in **UX** or **Structure** scope, or a distinct shift in art direction, emphasis, hierarchy or legibility in **Visual** scope.
+- Record in the round ledger that multi-worker/multi-model isolation was unavailable, and perform a dedicated self-review. A selected-base revision still needs an independent regression verdict before publication.
 
 ## Stage 1 — Pre-generation common minimum guard
 
@@ -57,18 +57,15 @@ Every worker (and every single-agent pass) MUST obey this guard before generatin
 Do **not** assign arbitrary fixed quotas (such as "always produce 30 screens") and never pad a round with cosmetic clones (surface-only swaps in UX/Structure scope, or near-identical tweaks without a distinct visual tradeoff in Visual scope). Instead, hold **structural floors** so exploration does not shrink into 3–4 timid variations:
 
 - **Initial raw-material round (Round 1):** After removing duplicates, AI Slop and broken views, keep **at least 8–12 distinct passing raw materials** — covering all 4 families (`classic`, `extension`, `crossover`, `experiment`) with **at least 2–3 distinct hypotheses/workers per family**.
-- **Each synthesis & re-divergence round (Round 2+):** Keep **at least 4–6 distinct passing candidates** per round, intentionally spanning:
-  1. Combinations of strengths the user chose in earlier rounds,
-  2. Integrations of strong ideas from **unselected** raw materials in the pool, and
-  3. Unexpected or contrarian variations that test an unchallenged assumption.
+- **After base selection:** A targeted edit needs only the requested revision. When the owner requests broad re-divergence, aim for **4–6 distinct passing alternatives** within the explicitly open items. Combine prior strengths or challenge an assumption only where the agreement allows it.
 - **Scaling and honest shortfalls:** Expand freely above the floor when intensity is `높음`, novelty is high or extra turns uncover genuinely new tradeoffs. If the user explicitly requests a smaller set or a hard budget stops exploration early, report the actual survivor count and shortfall honestly instead of inventing clones.
 
 ## Diversity check and multi-turn memory
 
 - Compare **framing, interaction, information architecture, spatial composition, visual language and source of inspiration**. Ignore locked axes. A new label, palette or inspiration alone cannot distinguish two UX solutions. In visual mode, compare legibility, character and emphasis within the fixed layout. In structure mode, compare where users look first and how they find the next action.
-- For each survivor, trace the adapted reference IDs (or prior round IDs/parts) to the concrete mechanism, and name its closest alternative plus the tradeoff a person chooses between them along the unlocked axes. In **UX** or **Structure** scope, if two candidates make the user do the same task the same way with no real behavioral or structural gain, merge or replace the weaker one; in **Visual** scope, merge or replace near-identical tweaks that add no meaningful tradeoff in character, emphasis or legibility.
+- When exploring alternatives, trace the adapted reference IDs (or prior round IDs/parts) to the concrete mechanism, and name its closest alternative plus the tradeoff a person chooses between them along the unlocked axes. In **UX** or **Structure** scope, if two candidates make the user do the same task the same way with no real behavioral or structural gain, merge or replace the weaker one; in **Visual** scope, merge or replace near-identical tweaks that add no meaningful tradeoff in character, emphasis or legibility.
 - Keep a persistent **cross-round ledger** across `round-1/`, `round-2/`, ... recording surviving IDs, user picks (whole or part), explicit exclusions, unselected raw materials still available for reuse, discarded overlaps, stopping reason and review checks. Never silently drop prior-round history when starting a new turn.
-- Before closing a round, check the least explored permissible axis and challenge the strongest implicit assumption. Continue adding turns until the user confirms a direction or remix that clearly beats earlier options.
+- Before closing an exploration round, check the least explored open axis. Once a base is selected, finish the requested edit and wait for owner feedback before opening another axis.
 
 ## Curate the comparison
 

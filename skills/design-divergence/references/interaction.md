@@ -1,15 +1,15 @@
 # Verify the chosen screen in use
 
-Start from the selected reference screen with its source views open. Confirm the base composition, the position and state of each borrowed part, the current copy and the project shell. If that screen is already confirmed and accessible, reuse it. Resolve a mismatch before spending effort on motion or additional screens.
+Open the selected source and current agreement. Check the shell, composition, copy and borrowed parts before adding motion or screens.
 
-Build a separate click prototype with the actual entry point, meaningful local data and the return destination. Use controls the user can operate. A preview image or an animation of the happy path cannot exercise state. Follow the project's browser QC workflow where available.
+For journey comparisons, deliver the runnable views to the owner alongside the static gallery from the first review. Use the real entry point, local data and return destination. Follow available project browser QC.
 
 | Journey | Evidence to capture |
 | --- | --- |
-| Enter, make a choice and commit | The visible decision and resulting state, including an outcome observable after leaving the screen. |
+| Enter, make a choice and commit | The visible decision and resulting state. Check focus immediately after disabling a control or removing its row. |
 | Leave, return and re-enter | Verify both a completed decision and an unresolved choice across the agreed persistence boundary. Reload when that boundary includes reload. |
-| Recover | Trigger a relevant failure, such as a slot becoming unavailable. Read the message, change the choice and retry. Verify which inputs survive and that the action completes once. |
+| Recover | For asynchronous actions, close before the response → deliver a failure while closed → reopen → retry. Observe feedback, retained input, focus and a single successful completion. |
 
-Record viewport, input device, local fixture or backend, actions, observed state and untested boundaries. If comparing motion is part of the brief, hold the screen, data, start/end state and trigger fixed. Change only the transition and test reduced motion when relevant. Reuse prior confirmed results unless their inputs changed.
+Record viewport, input device, local fixture or backend, actions, observed state and untested boundaries. If comparing motion is part of the brief, hold the screen, data, start/end state and trigger fixed. Change only the transition and test reduced motion when relevant. Have a reviewer other than the maker run the [per-ID regression check](critique.md) against the actual prototype, including each applicable journey.
 
 Let the user operate the prototype. Record the result of their confirmation or the precise revision they requested. Keep a simulated reaction and an actual user's choice distinguishable.
