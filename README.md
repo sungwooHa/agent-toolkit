@@ -13,7 +13,7 @@ Claude Code·Codex·Orca에서 하고 싶은 일을 골라 필요한 스킬 하�
 | 목적 | 사용 예시 | 스킬 |
 |---|---|---|
 | 코딩 전에 AI와 목표·완료 기준 맞추기 | 고객이 예약 달력에서 나가 버려. 달력을 고치기 전에 어떤 결정을 못 하고 나가는지 나와 짚어 줘. | [intent-alignment](skills/intent-alignment/README.md) |
-| 예상하지 못한 화면 설계 발견하기 | 오늘 빈 시간을 바로 찾게 하고 싶어. 다른 예약 서비스와 전혀 다른 분야에서 아이디어를 찾아 우리 화면에 대입해 줘. | [design-divergence](skills/design-divergence/README.md) |
+| 시안을 비교해 원하는 경험을 구체화하고 뜻밖의 대안 찾기 | 오늘 빈 시간을 바로 찾게 하고 싶어. 다른 예약 서비스와 전혀 다른 분야에서 아이디어를 찾아 우리 화면에 대입해 줘. | [design-divergence](skills/design-divergence/README.md) |
 | AI 모델 간 토론으로 설계안 고르기 | Gemini·Codex·Claude가 결제 재시도 설계안을 내고 서로 반례를 들어 중복 결제를 막을 안을 골라 줘. | [debate](skills/debate/README.md) |
 | 앱과 상위 인덱스의 변경 따로 검증하기 | 새 앱은 앱 저장소에 구현하고 상위 인덱스에는 한 줄만 등록한 뒤 각각 검증해 줘. | [app-scope](skills/app-scope/README.md) |
 | 봇에 결정과 진행 상황을 나눠 기록하기 | 내보내기 시간대는 UTC로 기억하고 샘플 리뷰 대기는 현재 작업 항목에 남겨 줘. | [bot-memory](skills/bot-memory/README.md) |
