@@ -10,13 +10,13 @@ Claude Code·Codex·Orca에서 하고 싶은 일을 골라 필요한 스킬 하�
 
 이 저장소에서 만드는 다섯 스킬입니다. 각 스킬 이름을 누르면 지원 환경과 공식 설치 명령을 볼 수 있습니다.
 
-| 목적 | 사용 예시 | 스킬 |
+| 스킬 | 목적 | 사용 예시 |
 |---|---|---|
-| 코딩 전에 AI와 목표·완료 기준 맞추기 | 고객이 예약 달력에서 나가 버려. 달력을 고치기 전에 어떤 결정을 못 하고 나가는지 나와 짚어 줘. | [intent-alignment](skills/intent-alignment/README.md) |
-| 예상하지 못한 화면 설계 발견하기 | 오늘 빈 시간을 바로 찾게 하고 싶어. 다른 예약 서비스와 전혀 다른 분야에서 아이디어를 찾아 우리 화면에 대입해 줘. | [design-divergence](skills/design-divergence/README.md) |
-| AI 모델 간 토론으로 설계안 고르기 | Gemini·Codex·Claude가 결제 재시도 설계안을 내고 서로 반례를 들어 중복 결제를 막을 안을 골라 줘. | [debate](skills/debate/README.md) |
-| 앱과 상위 인덱스의 변경 따로 검증하기 | 새 앱은 앱 저장소에 구현하고 상위 인덱스에는 한 줄만 등록한 뒤 각각 검증해 줘. | [app-scope](skills/app-scope/README.md) |
-| 봇에 결정과 진행 상황을 나눠 기록하기 | 내보내기 시간대는 UTC로 기억하고 샘플 리뷰 대기는 현재 작업 항목에 남겨 줘. | [bot-memory](skills/bot-memory/README.md) |
+| [intent-alignment](skills/intent-alignment/README.md) | 코딩 전에 AI와 목표·완료 기준 맞추기 | 고객이 예약 달력에서 나가 버려. 달력을 고치기 전에 어떤 결정을 못 하고 나가는지 나와 짚어 줘. |
+| [design-divergence](skills/design-divergence/README.md) | 시안을 비교해 원하는 경험을 구체화하고 뜻밖의 대안 찾기 | 오늘 빈 시간을 바로 찾게 하고 싶어. 다른 예약 서비스와 전혀 다른 분야에서 아이디어를 찾아 우리 화면에 대입해 줘. |
+| [debate](skills/debate/README.md) | AI 모델 간 토론으로 설계안 고르기 | Gemini·Codex·Claude가 결제 재시도 설계안을 내고 서로 반례를 들어 중복 결제를 막을 안을 골라 줘. |
+| [app-scope](skills/app-scope/README.md) | 앱과 상위 인덱스의 변경 따로 검증하기 | 새 앱은 앱 저장소에 구현하고 상위 인덱스에는 한 줄만 등록한 뒤 각각 검증해 줘. |
+| [bot-memory](skills/bot-memory/README.md) | 봇에 결정과 진행 상황을 나눠 기록하기 | 내보내기 시간대는 UTC로 기억하고 샘플 리뷰 대기는 현재 작업 항목에 남겨 줘. |
 
 <a id="외부-추천"></a>
 
@@ -24,12 +24,12 @@ Claude Code·Codex·Orca에서 하고 싶은 일을 골라 필요한 스킬 하�
 
 스킬 이름은 한국어 설치 예시로 연결됩니다. 출처 열에서 원작자의 스킬과 공식 설치 안내를 확인하세요.
 
-| 목적 | 사용 예시 | 스킬 | 출처 |
+| 스킬 | 목적 | 사용 예시 | 출처 |
 |---|---|---|---|
-| 막연한 요구를 질문으로 구체화하기 | 예약이 불편하다는 말만 들었어. 내가 놓친 사정을 떠올릴 수 있게 마지막으로 막힌 장면부터 하나씩 물어봐 줘. | [interview-me](docs/external-skills.md#interview-me) | [Addy Osmani](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/skills/interview-me/SKILL.md) · [설치](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/README.md#quick-start) |
-| AI가 이해한 내용 확인하기 | 수정에 앞서 내가 해결하려는 문제를 네 말로 설명해 줘. | [in-your-own-words](docs/external-skills.md#in-your-own-words) | [Lauren Tan · pstack](https://github.com/cursor/plugins/blob/afb86ec1a63782b2fbf7c7baa77753f5b232135d/pstack/skills/in-your-own-words/SKILL.md) · [설치](https://github.com/cursor/plugins/blob/afb86ec1a63782b2fbf7c7baa77753f5b232135d/pstack/README.md#install) |
-| 설계의 가정 점검하기 | 결제 재시도를 세 번 허용한다는 설계에서 내가 놓친 전제를 하나씩 질문해 줘. | [grill-me](docs/external-skills.md#grill-me) | [Matt Pocock](https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/grill-me/SKILL.md) · [설치](https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/README.md#installation-30-second-setup) |
-| 화면의 접근성과 사용성 검토하기 | 색상을 구별하기 어려운 사람도 예약 가능한 시간을 찾을 수 있는지 검토해 줘. | [UI UX Pro Max](docs/external-skills.md#ui-ux-pro-max) | [Next Level Builder](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/b8120d26abb98dd435d8fdc47f780e44475b357b/.claude/skills/ui-ux-pro-max/SKILL.md) · [설치](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/b8120d26abb98dd435d8fdc47f780e44475b357b/README.md#installation) |
+| [interview-me](docs/external-skills.md#interview-me) | 막연한 요구를 질문으로 구체화하기 | 예약이 불편하다는 말만 들었어. 내가 놓친 사정을 떠올릴 수 있게 마지막으로 막힌 장면부터 하나씩 물어봐 줘. | [Addy Osmani](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/skills/interview-me/SKILL.md) · [설치](https://github.com/addyosmani/agent-skills/blob/57d90c8b288b6d87787e6451f24af6e095ef4488/README.md#quick-start) |
+| [in-your-own-words](docs/external-skills.md#in-your-own-words) | AI가 이해한 내용 확인하기 | 수정에 앞서 내가 해결하려는 문제를 네 말로 설명해 줘. | [Lauren Tan · pstack](https://github.com/cursor/plugins/blob/afb86ec1a63782b2fbf7c7baa77753f5b232135d/pstack/skills/in-your-own-words/SKILL.md) · [설치](https://github.com/cursor/plugins/blob/afb86ec1a63782b2fbf7c7baa77753f5b232135d/pstack/README.md#install) |
+| [grill-me](docs/external-skills.md#grill-me) | 설계의 가정 점검하기 | 결제 재시도를 세 번 허용한다는 설계에서 내가 놓친 전제를 하나씩 질문해 줘. | [Matt Pocock](https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/grill-me/SKILL.md) · [설치](https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/README.md#installation-30-second-setup) |
+| [UI UX Pro Max](docs/external-skills.md#ui-ux-pro-max) | 화면의 접근성과 사용성 검토하기 | 색상을 구별하기 어려운 사람도 예약 가능한 시간을 찾을 수 있는지 검토해 줘. | [Next Level Builder](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/b8120d26abb98dd435d8fdc47f780e44475b357b/.claude/skills/ui-ux-pro-max/SKILL.md) · [설치](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/b8120d26abb98dd435d8fdc47f780e44475b357b/README.md#installation) |
 
 [공식 설치법과 저작권 고지](docs/external-skills.md)에서 디자인 검수 자료인 unslop과 Apple HIG도 확인할 수 있습니다.
 
