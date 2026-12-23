@@ -1,8 +1,8 @@
 # Agent Toolkit
 
-Claude Code·Codex·Orca에서 하고 싶은 일을 골라 필요한 스킬 하나를 설치하고, 첫 요청까지 해 볼 수 있는 도구 모음입니다.
+Claude Code·Codex·Orca에서 하려는 일에 맞는 스킬 하나를 골라 설치하고 첫 요청까지 해 볼 수 있는 도구 모음입니다.
 
-예약 화면 예시로 목표 합의부터 설계 토론과 시안 제작까지 따라 해 보세요. 기존 프로젝트에 도입하려면 에이전트에게 복사해 보낼 비교 요청문부터 시작하세요. [스킬 조합 가이드](docs/skill-workflows.md) · [프로젝트 적용 절차와 요청문](docs/project-adoption.md)
+예약 화면 예시로 목표 합의부터 설계 토론과 시안 제작까지 따라 해 보세요. 기존 프로젝트에 도입하려면 먼저 비교 요청문을 복사해 에이전트에게 보내세요. [스킬 조합 가이드](docs/skill-workflows.md) · [프로젝트 적용 절차와 요청문](docs/project-adoption.md)
 
 <a id="할-일로-스킬-고르기"></a>
 
@@ -43,7 +43,7 @@ cd agent-toolkit
 ./install.sh --agent codex intent-alignment
 ```
 
-새 Codex 대화에서 `$intent-alignment 예약 화면을 개선하고 싶어. 누구의 어떤 문제를 풀지부터 정하자.`라고 요청하세요. Claude Code와 Codex의 기본 설치는 클론에 연결하므로 설치 후에도 클론을 같은 경로에 보관하세요.
+새 Codex 대화에서 `$intent-alignment 예약 화면을 개선하고 싶어. 누구의 어떤 문제를 풀지부터 정하자.`라고 요청하세요. Claude Code와 Codex에서는 기본 설치 시 스킬을 클론에 연결합니다. 설치 후에도 클론을 같은 경로에 두세요.
 
 ## 함께 쓰는 예
 
