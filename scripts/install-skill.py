@@ -8,11 +8,11 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMON = {"app-scope", "debate", "design-divergence"}
+COMMON = {"app-scope", "debate", "design-divergence", "stats"}
 SUPPORTED = {
     "claude": COMMON | {"bot-memory"},
     "codex": COMMON | {"intent-alignment"},
-    "orca": {"app-scope", "bot-memory", "debate"},
+    "orca": {"app-scope", "bot-memory", "debate", "stats"},
 }
 
 

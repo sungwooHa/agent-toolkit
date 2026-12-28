@@ -5,8 +5,9 @@ set -euo pipefail
 files=(SKILL.md LICENSE)
 case "${1:-}" in
   app-scope|bot-memory) ;;
+  stats) files+=(stats.py) ;;
   debate) files+=(agents/openai.yaml scripts/coverage.py) ;;
-  *) echo "usage: BOT_HOME=<bot home> $0 app-scope|bot-memory|debate" >&2; exit 2 ;;
+  *) echo "usage: BOT_HOME=<bot home> $0 app-scope|bot-memory|debate|stats" >&2; exit 2 ;;
 esac
 repo="$(cd "$(dirname "$0")" && cd -P ../.. && pwd -P)"
 src="$repo/skills/$1"
