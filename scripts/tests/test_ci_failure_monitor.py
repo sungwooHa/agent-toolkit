@@ -6,9 +6,11 @@ LLM calls, and zero access to personal or bot home directories.
 from __future__ import annotations
 
 import ast
+import contextlib
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 COLLECTOR_SCRIPT = ROOT / "scripts" / "ci_failure_collector.py"
@@ -479,44 +482,45 @@ class CIFailureMonitorTests(unittest.TestCase):
                 ],
             )
 
-            # Both CLIs must reject --now with exit code 2
-            proc_col_now = subprocess.run(
-                [
-                    sys.executable,
-                    str(COLLECTOR_SCRIPT),
-                    "--state-dir",
-                    str(state_dir),
-                    "--feed",
-                    str(feed_path),
-                    "--alert-sink",
-                    str(alert_sink),
-                    "--now",
-                    "2027-01-01T00:00:00Z",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(proc_col_now.returncode, 2)
-            self.assertIn("unrecognized arguments: --now", proc_col_now.stderr)
+            # Both CLIs must reject --now and --json with exit code 2
+            for bad_flag, extra_args in (("--now", ["2027-01-01T00:00:00Z"]), ("--json", [])):
+                proc_col_bad = subprocess.run(
+                    [
+                        sys.executable,
+                        str(COLLECTOR_SCRIPT),
+                        "--state-dir",
+                        str(state_dir),
+                        "--feed",
+                        str(feed_path),
+                        "--alert-sink",
+                        str(alert_sink),
+                        bad_flag,
+                        *extra_args,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc_col_bad.returncode, 2)
+                self.assertIn(f"unrecognized arguments: {bad_flag}", proc_col_bad.stderr)
 
-            proc_obs_now = subprocess.run(
-                [
-                    sys.executable,
-                    str(OBSERVER_SCRIPT),
-                    "--state-dir",
-                    str(state_dir),
-                    "--feed",
-                    str(feed_path),
-                    "--now",
-                    "2027-01-01T00:00:00Z",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(proc_obs_now.returncode, 2)
-            self.assertIn("unrecognized arguments: --now", proc_obs_now.stderr)
+                proc_obs_bad = subprocess.run(
+                    [
+                        sys.executable,
+                        str(OBSERVER_SCRIPT),
+                        "--state-dir",
+                        str(state_dir),
+                        "--feed",
+                        str(feed_path),
+                        bad_flag,
+                        *extra_args,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc_obs_bad.returncode, 2)
+                self.assertIn(f"unrecognized arguments: {bad_flag}", proc_obs_bad.stderr)
 
             # Real subprocess single-shot collector + observer execution
             proc_col = subprocess.run(
@@ -585,22 +589,136 @@ class CIFailureMonitorTests(unittest.TestCase):
                     str(state_dir),
                     "--feed",
                     str(feed_path),
-                    "--json",
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertEqual(proc_obs_alert.returncode, 1)
-            obs_payload = json.loads(proc_obs_alert.stdout)
-            self.assertFalse(obs_payload["healthy"])
-            self.assertIn("collector_lag", obs_payload["reasons"])
-            self.assertEqual(obs_payload["uncollected_lag"], 1)
+            self.assertTrue(proc_obs_alert.stdout.strip().startswith("ALERT "))
+            self.assertIn("collector_lag", proc_obs_alert.stdout)
+            self.assertIn("lag=1", proc_obs_alert.stdout)
             self.assertEqual(state_snap_before_obs, _snapshot_tree(state_dir))
+
+            obs_detail = observer.observe_once(state_dir, feed_path)
+            self.assertFalse(obs_detail["healthy"])
+            self.assertIn("collector_lag", obs_detail["reasons"])
+            self.assertEqual(obs_detail["uncollected_lag"], 1)
 
             # Synthetic personal canonical file remains 100% untouched
             self.assertEqual(_sha256_file(canonical_memory), mem_sha_before)
             self.assertEqual(canonical_memory.stat().st_mtime_ns, mem_mtime_before)
+
+    # 6. Sub-millisecond stale boundary precision & post-lock heartbeat clock
+    def test_06_stale_boundary_precision_and_post_lock_heartbeat_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state_dir = base / "state"
+            feed_path = base / "feed.json"
+            alert_sink = base / "alerts.jsonl"
+
+            _write_feed(
+                feed_path,
+                [
+                    {
+                        "seq": 1,
+                        "event_id": "ci-clock-001",
+                        "workflow": "ci",
+                        "status": "failure",
+                        "occurred_at": "2027-01-01T12:00:00Z",
+                    }
+                ],
+            )
+
+            collector.collect_once(state_dir, feed_path, alert_sink, now_utc=T0)
+
+            # Exact 120.0s boundary is healthy (exit 0)
+            at_exact = T0 + timedelta(seconds=120)
+            res_exact = observer.observe_once(
+                state_dir, feed_path, max_stale_seconds=120, now_utc=at_exact
+            )
+            self.assertTrue(res_exact["healthy"])
+            self.assertEqual(res_exact["reasons"], [])
+
+            # 120.0004s must NOT round down to 120.0s -> stale (exit 1)
+            at_over = T0 + timedelta(seconds=120, microseconds=400)
+            res_over = observer.observe_once(
+                state_dir, feed_path, max_stale_seconds=120, now_utc=at_over
+            )
+            self.assertFalse(res_over["healthy"])
+            self.assertIn("heartbeat_stale", res_over["reasons"])
+
+            class _FakeDatetime(datetime):
+                current = at_exact
+
+                @classmethod
+                def now(cls, tz=None):
+                    return cls.current if tz is None else cls.current.astimezone(tz)
+
+            with patch.object(observer, "datetime", _FakeDatetime):
+                _FakeDatetime.current = at_exact
+                out_exact = io.StringIO()
+                with contextlib.redirect_stdout(out_exact):
+                    rc_exact = observer.main(
+                        ["--state-dir", str(state_dir), "--feed", str(feed_path), "--max-stale-seconds", "120"]
+                    )
+                self.assertEqual(rc_exact, 0)
+                self.assertTrue(out_exact.getvalue().strip().startswith("OK healthy"))
+
+                _FakeDatetime.current = at_over
+                out_over = io.StringIO()
+                with contextlib.redirect_stdout(out_over):
+                    rc_over = observer.main(
+                        ["--state-dir", str(state_dir), "--feed", str(feed_path), "--max-stale-seconds", "120"]
+                    )
+                self.assertEqual(rc_over, 1)
+                self.assertIn("heartbeat_stale", out_over.getvalue())
+
+        # Lock wait of 121s before flock acquisition must write post-lock completion heartbeat
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state_dir = base / "state"
+            feed_path = base / "feed.json"
+            alert_sink = base / "alerts.jsonl"
+
+            _write_feed(
+                feed_path,
+                [
+                    {
+                        "seq": 1,
+                        "event_id": "ci-lockwait-001",
+                        "workflow": "ci",
+                        "status": "failure",
+                        "occurred_at": "2027-01-01T12:00:00Z",
+                    }
+                ],
+            )
+
+            clock_now = [T0]
+            real_flock = collector.fcntl.flock
+
+            def delayed_flock(fd: int, op: int) -> None:
+                if op == collector.fcntl.LOCK_EX:
+                    clock_now[0] = clock_now[0] + timedelta(seconds=121)
+                real_flock(fd, op)
+
+            class _LockWaitDatetime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return clock_now[0] if tz is None else clock_now[0].astimezone(tz)
+
+            with patch.object(collector.fcntl, "flock", side_effect=delayed_flock), patch.object(
+                collector, "datetime", _LockWaitDatetime
+            ):
+                res = collector.collect_once(state_dir, feed_path, alert_sink)
+
+            self.assertEqual(res["cursor"], 1)
+            obs_after_lock = observer.observe_once(
+                state_dir, feed_path, max_stale_seconds=120, now_utc=clock_now[0]
+            )
+            self.assertTrue(obs_after_lock["healthy"], obs_after_lock)
+            self.assertEqual(obs_after_lock["heartbeat_age_seconds"], 0.0)
+            self.assertEqual(obs_after_lock["uncollected_lag"], 0)
 
 
 if __name__ == "__main__":

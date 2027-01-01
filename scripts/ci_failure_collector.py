@@ -18,18 +18,20 @@ import sys
 from typing import Any, Callable
 
 FaultHook = Callable[[str, dict[str, Any]], None]
+Clock = Callable[[], datetime]
 
 
 def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _normalize_utc(now_utc: datetime | None) -> datetime:
+def _resolve_utc(now_utc: datetime | Clock | None) -> datetime:
     if now_utc is None:
         return datetime.now(timezone.utc)
-    if not isinstance(now_utc, datetime) or now_utc.tzinfo is None:
+    raw = now_utc() if callable(now_utc) else now_utc
+    if not isinstance(raw, datetime) or raw.tzinfo is None:
         raise ValueError("now_utc must be a timezone-aware datetime")
-    return now_utc.astimezone(timezone.utc)
+    return raw.astimezone(timezone.utc)
 
 
 def _format_utc(dt: datetime) -> str:
@@ -167,7 +169,7 @@ def collect_once(
     feed_path: Path,
     alert_sink: Path,
     *,
-    now_utc: datetime | None = None,
+    now_utc: datetime | Clock | None = None,
     _fault_hook: FaultHook | None = None,
 ) -> dict[str, Any]:
     """Run one deterministic collection pass under an exclusive state-dir lock.
@@ -175,8 +177,8 @@ def collect_once(
     ``now_utc`` and ``_fault_hook`` are internal parameters intended only for
     automated tests and are never exposed as CLI flags.
     """
-    now = _normalize_utc(now_utc)
-    now_iso = _format_utc(now)
+    if now_utc is not None and not callable(now_utc):
+        _resolve_utc(now_utc)
 
     state_dir = Path(state_dir)
     feed_path = Path(feed_path)
@@ -187,6 +189,7 @@ def collect_once(
     lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        work_iso = _format_utc(_resolve_utc(now_utc))
 
         events, feed_head_seq = _load_feed(feed_path)
         events_path = state_dir / "events.jsonl"
@@ -219,7 +222,7 @@ def collect_once(
                         "workflow": ev["workflow"],
                         "status": ev["status"],
                         "occurred_at": ev["occurred_at"],
-                        "collected_at": now_iso,
+                        "collected_at": work_iso,
                         "promotion_state": "unpromoted",
                     }
                     _append_jsonl_durable(events_path, local_record)
@@ -237,7 +240,7 @@ def collect_once(
                         "workflow": ev["workflow"],
                         "status": ev["status"],
                         "occurred_at": ev["occurred_at"],
-                        "alerted_at": now_iso,
+                        "alerted_at": work_iso,
                     }
                     _append_jsonl_durable(alert_sink, alert_record)
                     effective_alerted_ids.add(event_id)
@@ -251,23 +254,22 @@ def collect_once(
             state_payload = {
                 "cursor": cursor,
                 "alerted_ids": sorted(effective_alerted_ids),
-                "updated_at": now_iso,
+                "updated_at": work_iso,
             }
             _atomic_write_json(state_path, state_payload)
             state_dirty = False
-            if _fault_hook is not None:
-                _fault_hook("after_state_write", ev)
 
         if state_dirty:
             final_state = {
                 "cursor": cursor,
                 "alerted_ids": sorted(effective_alerted_ids),
-                "updated_at": now_iso,
+                "updated_at": work_iso,
             }
             _atomic_write_json(state_path, final_state)
 
+        heartbeat_iso = _format_utc(_resolve_utc(now_utc))
         heartbeat_payload = {
-            "last_heartbeat_at": now_iso,
+            "last_heartbeat_at": heartbeat_iso,
             "cursor": cursor,
             "feed_head_seq": feed_head_seq,
             "status": "ok",
@@ -276,7 +278,7 @@ def collect_once(
 
         return {
             "status": "ok",
-            "collected_at": now_iso,
+            "collected_at": heartbeat_iso,
             "cursor": cursor,
             "feed_head_seq": feed_head_seq,
             "recorded": recorded_count,
@@ -314,12 +316,6 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Path to local mock alert sink JSONL file.",
     )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="Emit machine-readable single-line JSON output.",
-    )
     return parser
 
 
@@ -336,14 +332,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
 
-    if args.as_json:
-        print(json.dumps(result, sort_keys=True, separators=(",", ":")))
-    else:
-        print(
-            f"OK cursor={result['cursor']} feed_head_seq={result['feed_head_seq']} "
-            f"recorded={result['recorded']} alerted={result['alerted']} "
-            f"duplicates_skipped={result['duplicates_skipped']}"
-        )
+    print(
+        f"OK cursor={result['cursor']} feed_head_seq={result['feed_head_seq']} "
+        f"recorded={result['recorded']} alerted={result['alerted']} "
+        f"duplicates_skipped={result['duplicates_skipped']}"
+    )
     return 0
 
 

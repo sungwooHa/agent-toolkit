@@ -148,7 +148,7 @@ def observe_once(
             if not _is_strict_int(raw_hb_cursor) or raw_hb_cursor < 0:
                 raise ValueError("invalid heartbeat cursor")
             hb_cursor = raw_hb_cursor
-            heartbeat_age_seconds = round((now - hb_time).total_seconds(), 3)
+            heartbeat_age_seconds = (now - hb_time).total_seconds()
             if heartbeat_age_seconds > max_stale_seconds:
                 reasons.append("heartbeat_stale")
             elif heartbeat_age_seconds < 0:
@@ -219,12 +219,6 @@ def _build_parser() -> argparse.ArgumentParser:
         default=120,
         help="Maximum allowed heartbeat age in seconds (default: 120).",
     )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="Emit machine-readable single-line JSON output.",
-    )
     return parser
 
 
@@ -240,9 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         feed_path=args.feed,
         max_stale_seconds=args.max_stale_seconds,
     )
-    if args.as_json:
-        print(json.dumps(result, sort_keys=True, separators=(",", ":")))
-    elif result["healthy"]:
+    if result["healthy"]:
         print(
             f"OK healthy cursor={result['collector_cursor']} "
             f"feed_head_seq={result['feed_head_seq']} lag=0 "
