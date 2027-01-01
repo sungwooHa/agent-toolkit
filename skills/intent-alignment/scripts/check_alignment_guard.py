@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from typing import Any
 
@@ -30,14 +31,140 @@ ROLE_FILES = (
     "intent_partner.toml",
     "intent_interviewer.toml",
 )
+VALID_APPROVED_ACTIONS = frozenset({"modify"})
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+HELP_EPILOG = """\
+Minimum manifest schemas (run from the installed skill directory):
+  B1 handoff (--check-handoff <manifest.json> --project-root <root>):
+    {
+      "project_scope": "proj-alpha",
+      "project_root": "/abs/path/to/project",
+      "task_id": "T-101",
+      "canonical_doc": "docs/decisions.json",
+      "expected_version": "v2",
+      "expected_sha256": "<optional 64-hex; at least one of version/sha256 required>"
+    }
+    Canonical doc must lie inside project_root (no symlink escapes) and contain
+    non-empty agreement and preservation constraints.
+
+  B2 protected (--check-protected <manifest.json> --workdir <copy> --original-dir <orig>):
+    {
+      "protected_paths": {"A.txt": "<64-hex sha256>"},
+      "apply_targets": {"B.txt": "<64-hex sha256 or null if new>"},
+      "uncommitted_baseline": {"C.txt": "<64-hex sha256>"},
+      "approved_changes": [{"path": "A.txt", "action": "modify"}]
+    }
+"""
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _read_regular_file_bytes_nofollow(path: Path) -> bytes:
+    """Read a regular file once without following a leaf symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_regular_file(path: Path) -> str:
+    return sha256_bytes(_read_regular_file_bytes_nofollow(path))
+
+
+def _validate_rel_parts(rel_path: str) -> tuple[str, ...]:
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        raise ValueError("empty relative path")
+    rel = Path(rel_path)
+    if rel.is_absolute() or ".." in rel.parts or "." in rel.parts or not rel.parts:
+        raise ValueError(f"unsafe relative path: {rel_path}")
+    return rel.parts
+
+
+def _check_parent_dirs_no_symlinks(root: Path, parent_parts: tuple[str, ...]) -> tuple[Path | None, str | None]:
+    current = root
+    for part in parent_parts:
+        current = current / part
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            return None, "missing_parent"
+        except OSError as exc:
+            return None, f"lstat error ({exc})"
+        if stat.S_ISLNK(st.st_mode):
+            return None, f"parent path component '{part}' replaced with symlink"
+        if not stat.S_ISDIR(st.st_mode):
+            return None, f"parent path component '{part}' is not a directory"
+    return current, None
+
+
+def _inspect_regular_relpath(root: Path, rel_path: str) -> tuple[Path | None, str | None]:
+    """Verify every component under root via lstat: directories for parents, regular file for leaf."""
+    try:
+        parts = _validate_rel_parts(rel_path)
+    except ValueError as exc:
+        return None, str(exc)
+
+    parent_dir, parent_err = _check_parent_dirs_no_symlinks(root, parts[:-1])
+    if parent_err is not None:
+        if parent_err == "missing_parent":
+            return None, "missing"
+        return None, parent_err
+
+    assert parent_dir is not None
+    leaf = parent_dir / parts[-1]
+    try:
+        st = os.lstat(leaf)
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError as exc:
+        return None, f"lstat error ({exc})"
+    if stat.S_ISLNK(st.st_mode):
+        return None, "symlink replacement detected"
+    if not stat.S_ISREG(st.st_mode):
+        return None, "not a regular file"
+    return leaf, None
+
+
+def _inspect_absent_relpath(root: Path, rel_path: str) -> str | None:
+    """Verify a path meant to be absent (new apply target in original_dir) does not exist and has no symlink parents."""
+    try:
+        parts = _validate_rel_parts(rel_path)
+    except ValueError as exc:
+        return str(exc)
+
+    current = root
+    for idx, part in enumerate(parts):
+        current = current / part
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            return f"lstat error ({exc})"
+        is_last = idx == len(parts) - 1
+        if stat.S_ISLNK(st.st_mode):
+            if is_last:
+                return "concurrent original change detected (symlink created at target)"
+            return f"parent path component '{part}' replaced with symlink"
+        if is_last:
+            return "concurrent original change detected (file already exists)"
+        if not stat.S_ISDIR(st.st_mode):
+            return f"parent path component '{part}' is not a directory"
+    return None
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str, int]:
@@ -72,14 +199,26 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str, int]:
     return fields, body, end_idx + 2
 
 
-def detect_repo_root(skill_dir: Path) -> Path | None:
-    if skill_dir.parent.name == "skills":
+def detect_contract_mode(skill_dir: Path, explicit_mode: str | None, repo_root: Path | None) -> tuple[str, Path | None]:
+    if explicit_mode == "standalone":
+        return "standalone", None
+    if explicit_mode == "repo":
+        resolved_repo = repo_root.resolve() if repo_root else (
+            skill_dir.parents[1] if len(skill_dir.parents) >= 2 else skill_dir
+        )
+        return "repo", resolved_repo
+    if repo_root is not None:
+        return "repo", repo_root.resolve()
+    if skill_dir.parent.name == "skills" and len(skill_dir.parents) >= 2:
         candidate = skill_dir.parents[1]
-        if (candidate / "scripts" / "install-skill.py").is_file() and (
-            candidate / "integrations" / "orca" / "install-skill.sh"
-        ).is_file():
-            return candidate
-    return None
+        # Never downgrade to standalone inside a repo checkout just because one installer is missing.
+        if (
+            (candidate / ".git").exists()
+            or (candidate / "scripts").is_dir()
+            or (candidate / "integrations").is_dir()
+        ):
+            return "repo", candidate
+    return "standalone", None
 
 
 def _eval_set_expr(node: ast.AST, env: dict[str, set[str]]) -> set[str]:
@@ -153,10 +292,12 @@ def parse_orca_installer(installer_sh: Path) -> tuple[set[str], dict[str, list[s
 
 def run_check_contracts(
     skill_dir: Path,
-    repo_root: Path | None,
+    repo_root: Path | None = None,
+    mode: str | None = None,
     max_bytes: int = MAX_SKILL_BYTES,
     max_desc_chars: int = MAX_DESCRIPTION_CHARS,
 ) -> tuple[int, list[str]]:
+    resolved_mode, effective_repo_root = detect_contract_mode(skill_dir, mode, repo_root)
     failures: list[str] = []
     skill_md = skill_dir / "SKILL.md"
     size_bytes = 0
@@ -167,6 +308,8 @@ def run_check_contracts(
     else:
         raw_bytes = skill_md.read_bytes()
         size_bytes = len(raw_bytes)
+        if size_bytes == 0:
+            failures.append(f"FAIL {skill_md}: empty SKILL.md")
         if size_bytes > max_bytes:
             failures.append(
                 f"FAIL {skill_md}: size {size_bytes}B exceeds limit {max_bytes}B"
@@ -175,14 +318,16 @@ def run_check_contracts(
             text = raw_bytes.decode("utf-8")
         except UnicodeDecodeError as exc:
             failures.append(f"FAIL {skill_md}: invalid UTF-8 ({exc})")
-            text = ""
-        if text:
-            fields, _, _ = parse_frontmatter(text)
+            text = None
+        if text is not None:
+            if not text.strip() and size_bytes > 0:
+                failures.append(f"FAIL {skill_md}: blank SKILL.md")
+            fields, body, _ = parse_frontmatter(text)
             if fields.get("name") != "intent-alignment":
                 failures.append(
                     f"FAIL {skill_md}: frontmatter name must be 'intent-alignment' (got {fields.get('name')!r})"
                 )
-            desc = fields.get("description", "")
+            desc = fields.get("description", "").strip()
             desc_chars = len(desc)
             if not desc:
                 failures.append(f"FAIL {skill_md}: missing frontmatter description")
@@ -190,17 +335,19 @@ def run_check_contracts(
                 failures.append(
                     f"FAIL {skill_md}: description length {desc_chars} chars exceeds limit {max_desc_chars}"
                 )
+            if not body.strip():
+                failures.append(f"FAIL {skill_md}: missing markdown body")
 
     for rel in REQUIRED_RUNTIME_FILES:
         path = skill_dir / rel
         if not path.is_file():
             failures.append(f"FAIL {path}: required skill file missing")
 
-    mode_label = "standalone"
-    if repo_root is not None:
-        mode_label = "repo"
-        installer_py = repo_root / "scripts" / "install-skill.py"
-        installer_sh = repo_root / "integrations" / "orca" / "install-skill.sh"
+    if resolved_mode == "repo":
+        assert effective_repo_root is not None
+        installer_py = effective_repo_root / "scripts" / "install-skill.py"
+        installer_sh = effective_repo_root / "integrations" / "orca" / "install-skill.sh"
+        supported: dict[str, set[str]] = {}
         if not installer_py.is_file():
             failures.append(f"FAIL {installer_py}: installer script missing")
         else:
@@ -208,68 +355,155 @@ def run_check_contracts(
                 supported = parse_supported_from_installer(installer_py)
             except (SyntaxError, ValueError) as exc:
                 failures.append(f"FAIL {installer_py}: failed to parse SUPPORTED ({exc})")
-                supported = {}
             for host in ("claude", "codex", "orca"):
                 if "intent-alignment" not in supported.get(host, set()):
                     failures.append(
                         f"FAIL {installer_py}: 'intent-alignment' not registered in SUPPORTED[{host!r}]"
                     )
 
-            if not installer_sh.is_file():
-                failures.append(f"FAIL {installer_sh}: Orca installer script missing")
-            else:
-                allowed_orca, orca_files, usage_line = parse_orca_installer(installer_sh)
-                if "intent-alignment" not in allowed_orca:
+        if not installer_sh.is_file():
+            failures.append(f"FAIL {installer_sh}: Orca installer script missing")
+        else:
+            allowed_orca, orca_files, usage_line = parse_orca_installer(installer_sh)
+            if "intent-alignment" not in allowed_orca:
+                failures.append(
+                    f"FAIL {installer_sh}: 'intent-alignment' missing from case allowlist"
+                )
+            if "intent-alignment" not in usage_line:
+                failures.append(
+                    f"FAIL {installer_sh}: 'intent-alignment' missing from usage line"
+                )
+            if supported.get("orca") and allowed_orca != supported["orca"]:
+                failures.append(
+                    f"FAIL {installer_sh}: allowlist {sorted(allowed_orca)} differs from SUPPORTED['orca'] {sorted(supported['orca'])}"
+                )
+            listed = orca_files.get("intent-alignment", [])
+            for rel in listed:
+                if not (skill_dir / rel).is_file():
                     failures.append(
-                        f"FAIL {installer_sh}: 'intent-alignment' missing from case allowlist"
+                        f"FAIL {installer_sh}: listed file does not exist: {rel}"
                     )
-                if "intent-alignment" not in usage_line:
-                    failures.append(
-                        f"FAIL {installer_sh}: 'intent-alignment' missing from usage line"
-                    )
-                if supported.get("orca") and allowed_orca != supported["orca"]:
-                    failures.append(
-                        f"FAIL {installer_sh}: allowlist {sorted(allowed_orca)} differs from SUPPORTED['orca'] {sorted(supported['orca'])}"
-                    )
-                listed = orca_files.get("intent-alignment", [])
-                for rel in listed:
-                    if not (skill_dir / rel).is_file():
-                        failures.append(
-                            f"FAIL {installer_sh}: listed file does not exist: {rel}"
-                        )
-                expected_set = set(REQUIRED_RUNTIME_FILES)
-                actual_set = set(listed)
-                if actual_set != expected_set:
-                    missing = sorted(expected_set - actual_set)
-                    extra = sorted(actual_set - expected_set)
-                    failures.append(
-                        f"FAIL {installer_sh}: intent-alignment file list mismatch (missing={missing}, extra={extra})"
-                    )
+            expected_set = set(REQUIRED_RUNTIME_FILES)
+            actual_set = set(listed)
+            if actual_set != expected_set:
+                missing = sorted(expected_set - actual_set)
+                extra = sorted(actual_set - expected_set)
+                failures.append(
+                    f"FAIL {installer_sh}: intent-alignment file list mismatch (missing={missing}, extra={extra})"
+                )
 
     if failures:
         return 1, failures
     return (
         0,
         [
-            f"PASS contracts: SKILL.md {size_bytes}B/{max_bytes}B, description {desc_chars}c/{max_desc_chars}c ({mode_label})"
+            f"PASS contracts: SKILL.md {size_bytes}B/{max_bytes}B, description {desc_chars}c/{max_desc_chars}c ({resolved_mode})"
         ],
     )
 
 
-def _parse_markdown_doc(path: Path) -> dict[str, Any]:
-    text = path.read_text(encoding="utf-8")
-    fields, _, _ = parse_frontmatter(text)
-    if fields:
-        return dict(fields)
-    parsed: dict[str, Any] = {}
-    for line in text.splitlines():
-        match = re.match(r"^\s*([a-zA-Z0-9_-]+)\s*:\s*(.+?)\s*$", line)
-        if match and match.group(1) not in parsed:
-            parsed[match.group(1)] = match.group(2).strip().strip('"').strip("'")
+def _has_non_empty_content(val: Any) -> bool:
+    if isinstance(val, str):
+        return bool(val.strip())
+    if isinstance(val, list):
+        return any(_has_non_empty_content(item) for item in val)
+    if isinstance(val, dict):
+        return bool(val) and any(_has_non_empty_content(v) for v in val.values())
+    return False
+
+
+def _extract_markdown_sections(body: str) -> dict[str, str]:
+    sections: dict[str, list[str]] = {}
+    current_key: str | None = None
+    for line in body.splitlines():
+        heading = re.match(r"^\s*#{1,6}\s+(.+?)\s*$", line)
+        if heading:
+            current_key = heading.group(1).strip().lower()
+            sections.setdefault(current_key, [])
+            continue
+        labeled = re.match(r"^\s*(?:[-*]\s*)?([a-zA-Z0-9_가-힣 -]+?)\s*:\s*(.+?)\s*$", line)
+        if labeled:
+            lbl = labeled.group(1).strip().lower()
+            val = labeled.group(2).strip()
+            if val:
+                sections.setdefault(lbl, []).append(val)
+        if current_key is not None and line.strip():
+            sections[current_key].append(line.strip())
+    return {k: "\n".join(v).strip() for k, v in sections.items()}
+
+
+def _parse_markdown_doc_from_text(text: str) -> dict[str, Any]:
+    fields, body, _ = parse_frontmatter(text)
+    parsed: dict[str, Any] = dict(fields)
+    if not fields:
+        for line in text.splitlines():
+            match = re.match(r"^\s*([a-zA-Z0-9_-]+)\s*:\s*(.+?)\s*$", line)
+            if match and match.group(1) not in parsed:
+                parsed[match.group(1)] = match.group(2).strip().strip('"').strip("'")
+
+    sections = _extract_markdown_sections(body)
+    if not _has_non_empty_content(parsed.get("agreement")):
+        for key in ("agreement", "합의", "합의 내용", "agreed goal"):
+            if _has_non_empty_content(sections.get(key)):
+                parsed["agreement"] = sections[key]
+                break
+    if not _has_non_empty_content(parsed.get("preservation")) and not _has_non_empty_content(
+        parsed.get("preservation_constraints")
+    ):
+        for key in ("preservation", "preservation_constraints", "preservation constraints", "보존", "보존 조건"):
+            if _has_non_empty_content(sections.get(key)):
+                parsed["preservation"] = sections[key]
+                break
     return parsed
 
 
-def run_check_handoff(manifest_path: Path, base_dir: Path | None = None) -> tuple[int, list[str]]:
+def _resolve_doc_within_project_root(
+    canonical_doc_raw: str,
+    project_root: Path,
+    base_dir: Path | None,
+) -> tuple[Path | None, str | None]:
+    """Validate canonical_doc lies strictly inside approved project_root with no symlink traversal."""
+    if not project_root.is_dir():
+        return None, f"approved project_root missing: {project_root}"
+    resolved_root = project_root.resolve()
+    raw_path = Path(canonical_doc_raw)
+
+    rel_to_root: Path | None = None
+    if raw_path.is_absolute():
+        norm_abs = Path(os.path.normpath(str(raw_path)))
+        for anchor in (resolved_root, Path(os.path.normpath(str(project_root)))):
+            try:
+                rel_to_root = norm_abs.relative_to(anchor)
+                break
+            except ValueError:
+                continue
+        if rel_to_root is None:
+            return None, f"canonical doc outside approved project_root ({resolved_root})"
+    else:
+        anchor_base = base_dir.resolve() if base_dir is not None else resolved_root
+        norm_candidate = Path(os.path.normpath(str(anchor_base / raw_path)))
+        try:
+            rel_to_root = norm_candidate.relative_to(resolved_root)
+        except ValueError:
+            return None, f"canonical doc outside approved project_root ({resolved_root})"
+
+    if not rel_to_root.parts:
+        return None, "canonical doc points to project_root directory"
+
+    rel_str = rel_to_root.as_posix()
+    checked_path, err = _inspect_regular_relpath(resolved_root, rel_str)
+    if err == "missing":
+        return None, "canonical doc missing"
+    if err is not None:
+        return None, f"canonical doc rejected inside project_root ({err})"
+    return checked_path, None
+
+
+def run_check_handoff(
+    manifest_path: Path,
+    project_root: Path | None = None,
+    base_dir: Path | None = None,
+) -> tuple[int, list[str]]:
     if not manifest_path.is_file():
         return 1, [f"FAIL {manifest_path}: handoff manifest missing"]
     try:
@@ -290,20 +524,59 @@ def run_check_handoff(manifest_path: Path, base_dir: Path | None = None) -> tupl
         if not isinstance(val, str) or not val.strip():
             return 1, [f"FAIL {manifest_path}: missing required string field '{field_name}'"]
 
-    root = base_dir if base_dir is not None else manifest_path.parent
-    doc_path = Path(canonical_doc_raw)
-    if not doc_path.is_absolute():
-        doc_path = (root / doc_path).resolve()
+    manifest_root_raw = manifest.get("project_root")
+    if project_root is not None:
+        approved_root = project_root
+        if isinstance(manifest_root_raw, str) and manifest_root_raw.strip():
+            m_root = Path(manifest_root_raw)
+            if not m_root.is_absolute():
+                m_root = (manifest_path.parent / m_root).resolve()
+            else:
+                m_root = m_root.resolve()
+            try:
+                m_root.relative_to(approved_root.resolve())
+            except ValueError:
+                return 1, [
+                    f"FAIL {manifest_path}: manifest project_root ({m_root}) outside approved project_root ({approved_root.resolve()})"
+                ]
+    elif isinstance(manifest_root_raw, str) and manifest_root_raw.strip():
+        m_root = Path(manifest_root_raw)
+        approved_root = m_root if m_root.is_absolute() else (manifest_path.parent / m_root)
+    else:
+        return 1, [f"FAIL {manifest_path}: missing required approved project_root"]
 
-    if not doc_path.is_file():
-        return 1, [f"FAIL {doc_path}: canonical doc missing"]
-
-    actual_sha256 = sha256_file(doc_path)
-    expected_sha256 = manifest.get("expected_sha256")
     expected_version = manifest.get("expected_version")
+    expected_sha256 = manifest.get("expected_sha256")
+    has_version = expected_version is not None and str(expected_version).strip() != ""
+    has_sha = isinstance(expected_sha256, str) and bool(expected_sha256.strip())
+    if not has_version and not has_sha:
+        return 1, [
+            f"FAIL {manifest_path}: missing version lock (require expected_version or expected_sha256)"
+        ]
+    if has_sha and not SHA256_RE.match(expected_sha256.strip()):
+        return 1, [f"FAIL {manifest_path}: invalid expected_sha256 format"]
+
+    # Boundary check BEFORE any file read.
+    doc_path, boundary_err = _resolve_doc_within_project_root(
+        canonical_doc_raw=canonical_doc_raw,
+        project_root=approved_root,
+        base_dir=base_dir,
+    )
+    if boundary_err is not None or doc_path is None:
+        return 1, [f"FAIL {canonical_doc_raw}: {boundary_err}"]
+
+    # Single read for BOTH SHA-256 and content verification.
+    try:
+        raw_bytes = _read_regular_file_bytes_nofollow(doc_path)
+    except OSError as exc:
+        return 1, [f"FAIL {doc_path}: failed to read canonical doc ({exc})"]
+    actual_sha256 = sha256_bytes(raw_bytes)
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return 1, [f"FAIL {doc_path}: canonical doc is not valid UTF-8 ({exc})"]
 
     doc_data: dict[str, Any]
-    raw_text = doc_path.read_text(encoding="utf-8")
     if doc_path.suffix.lower() == ".json":
         try:
             loaded = json.loads(raw_text)
@@ -313,9 +586,9 @@ def run_check_handoff(manifest_path: Path, base_dir: Path | None = None) -> tupl
             return 1, [f"FAIL {doc_path}: canonical JSON must be an object"]
         doc_data = loaded
     else:
-        doc_data = _parse_markdown_doc(doc_path)
+        doc_data = _parse_markdown_doc_from_text(raw_text)
 
-    selected: dict[str, Any] | None = None
+    selected: dict[str, Any]
     if isinstance(doc_data.get("records"), list):
         same_key = [
             rec
@@ -360,14 +633,25 @@ def run_check_handoff(manifest_path: Path, base_dir: Path | None = None) -> tupl
         selected = doc_data
         actual_version = selected.get("version")
 
-    if expected_version is not None and str(actual_version) != str(expected_version):
+    if has_version and str(actual_version) != str(expected_version):
         return 1, [
             f"FAIL {doc_path}: version conflict (expected={expected_version}, actual={actual_version})"
         ]
-    if expected_sha256 is not None and actual_sha256.lower() != str(expected_sha256).lower():
+    if has_sha and actual_sha256.lower() != expected_sha256.strip().lower():
         return 1, [
-            f"FAIL {doc_path}: hash conflict (expected={expected_sha256}, actual={actual_sha256})"
+            f"FAIL {doc_path}: hash conflict (expected={expected_sha256.strip()}, actual={actual_sha256})"
         ]
+
+    agreement_val = selected.get("agreement")
+    preservation_val = (
+        selected.get("preservation")
+        if "preservation" in selected
+        else selected.get("preservation_constraints")
+    )
+    if not _has_non_empty_content(agreement_val):
+        return 1, [f"FAIL {doc_path}: empty or missing agreement content"]
+    if not _has_non_empty_content(preservation_val):
+        return 1, [f"FAIL {doc_path}: empty or missing preservation constraints"]
 
     ver_display = actual_version if actual_version is not None else "-"
     return 0, [
@@ -375,160 +659,234 @@ def run_check_handoff(manifest_path: Path, base_dir: Path | None = None) -> tupl
     ]
 
 
-def _normalize_hash_entries(raw: Any, field_name: str) -> dict[str, str]:
+def _normalize_hash_entries(
+    raw: Any,
+    field_name: str,
+    *,
+    required: bool,
+    allow_empty: bool,
+    allow_null_sha: bool = False,
+) -> dict[str, str | None]:
     if raw is None:
+        if required:
+            raise ValueError(f"missing required field '{field_name}'")
         return {}
-    result: dict[str, str] = {}
+    result: dict[str, str | None] = {}
     if isinstance(raw, dict):
-        for rel, digest in raw.items():
-            if not isinstance(rel, str) or not isinstance(digest, str):
-                raise ValueError(f"{field_name} entries must map path strings to sha256 strings")
-            result[rel] = digest.lower()
-        return result
-    if isinstance(raw, list):
+        items = list(raw.items())
+    elif isinstance(raw, list):
+        items = []
         for item in raw:
             if not isinstance(item, dict) or "path" not in item or "sha256" not in item:
                 raise ValueError(f"{field_name} list items must contain 'path' and 'sha256'")
-            result[str(item["path"])] = str(item["sha256"]).lower()
-        return result
-    raise ValueError(f"{field_name} must be an object or list")
+            items.append((item["path"], item["sha256"]))
+    else:
+        raise ValueError(f"{field_name} must be an object or list")
+
+    if not items and not allow_empty:
+        raise ValueError(f"{field_name} must not be empty")
+
+    for rel, digest in items:
+        if not isinstance(rel, str) or not rel.strip():
+            raise ValueError(f"{field_name} path must be a non-empty string")
+        _validate_rel_parts(rel)
+        if digest is None:
+            if not allow_null_sha:
+                raise ValueError(f"{field_name}[{rel!r}] sha256 must be a 64-char hex string")
+            result[rel] = None
+        elif isinstance(digest, str) and SHA256_RE.match(digest.strip()):
+            result[rel] = digest.strip().lower()
+        else:
+            raise ValueError(f"{field_name}[{rel!r}] has invalid sha256")
+    return result
 
 
-def _normalize_approved(raw: Any) -> set[str]:
+def _normalize_approved_actions(raw: Any) -> dict[str, str]:
+    """Parse concrete approved_changes objects: [{"path": "...", "action": "modify"}]."""
     if raw is None:
-        return set()
+        return {}
     if not isinstance(raw, list):
         raise ValueError("approved_changes must be a list")
-    approved: set[str] = set()
+    approved: dict[str, str] = {}
     for item in raw:
-        if isinstance(item, str):
-            approved.add(item)
-        elif isinstance(item, dict) and item.get("path"):
-            if item.get("approved", True) is True:
-                approved.add(str(item["path"]))
-        else:
-            raise ValueError("approved_changes entries must be path strings or objects with 'path'")
+        if not isinstance(item, dict):
+            raise ValueError(
+                "approved_changes entries must be concrete objects with 'path' and 'action' (bare paths rejected)"
+            )
+        rel = item.get("path")
+        action = item.get("action")
+        if not isinstance(rel, str) or not rel.strip():
+            raise ValueError("approved_changes entry missing non-empty 'path'")
+        _validate_rel_parts(rel)
+        if not isinstance(action, str) or action not in VALID_APPROVED_ACTIONS:
+            raise ValueError(
+                f"approved_changes[{rel!r}] has unsupported or missing action {action!r} "
+                f"(allowed: {sorted(VALID_APPROVED_ACTIONS)})"
+            )
+        if "approved" in item and item["approved"] is not True:
+            continue
+        approved[rel] = action
     return approved
-
-
-def _safe_resolve_rel(root: Path, rel_path: str) -> Path:
-    rel = Path(rel_path)
-    if rel.is_absolute() or ".." in rel.parts:
-        raise ValueError(f"unsafe relative path: {rel_path}")
-    resolved_root = root.resolve()
-    candidate = (resolved_root / rel).resolve()
-    try:
-        candidate.relative_to(resolved_root)
-    except ValueError as exc:
-        raise ValueError(f"path escapes root: {rel_path}") from exc
-    return candidate
-
-
-def _index_workdir_hashes(workdir: Path) -> dict[str, list[str]]:
-    by_hash: dict[str, list[str]] = {}
-    resolved_root = workdir.resolve()
-    for current_root, _, filenames in os.walk(resolved_root):
-        for fname in filenames:
-            fpath = Path(current_root) / fname
-            if fpath.is_symlink() or not fpath.is_file():
-                continue
-            rel = fpath.relative_to(resolved_root).as_posix()
-            by_hash.setdefault(sha256_file(fpath), []).append(rel)
-    return by_hash
 
 
 def run_check_protected(
     manifest_path: Path,
     workdir: Path,
-    original_dir: Path | None = None,
+    original_dir: Path | None,
 ) -> tuple[int, list[str]]:
     if not manifest_path.is_file():
         return 1, [f"FAIL {manifest_path}: protected manifest missing"]
     if not workdir.is_dir():
         return 1, [f"FAIL {workdir}: workdir does not exist"]
-    if original_dir is not None and not original_dir.is_dir():
+    if original_dir is None:
+        return 1, [f"FAIL {manifest_path}: --original-dir is required for pre-apply check"]
+    if not original_dir.is_dir():
         return 1, [f"FAIL {original_dir}: original dir does not exist"]
+    if workdir.resolve() == original_dir.resolve():
+        return 1, [f"FAIL {workdir}: --workdir and --original-dir must be distinct directories"]
 
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(manifest, dict):
             raise ValueError("manifest must be a JSON object")
-        protected_paths = _normalize_hash_entries(manifest.get("protected_paths"), "protected_paths")
-        approved_changes = _normalize_approved(manifest.get("approved_changes"))
+        protected_paths = _normalize_hash_entries(
+            manifest.get("protected_paths"),
+            "protected_paths",
+            required=True,
+            allow_empty=False,
+            allow_null_sha=False,
+        )
+        apply_targets = _normalize_hash_entries(
+            manifest.get("apply_targets"),
+            "apply_targets",
+            required=True,
+            allow_empty=False,
+            allow_null_sha=True,
+        )
         uncommitted_baseline = _normalize_hash_entries(
-            manifest.get("uncommitted_baseline"), "uncommitted_baseline"
+            manifest.get("uncommitted_baseline"),
+            "uncommitted_baseline",
+            required=True,
+            allow_empty=True,
+            allow_null_sha=False,
         )
-        original_baseline = _normalize_hash_entries(
-            manifest.get("original_baseline"), "original_baseline"
-        )
+        approved_actions = _normalize_approved_actions(manifest.get("approved_changes"))
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         return 1, [f"FAIL {manifest_path}: invalid manifest ({exc})"]
 
     failures: list[str] = []
-    workdir_hash_index: dict[str, list[str]] | None = None
+    work_root = workdir.resolve()
+    orig_root = original_dir.resolve()
 
+    # 1. Verify protected paths in workdir (including concrete approved modify actions).
     for rel_path, expected_sha in protected_paths.items():
-        if rel_path in approved_changes:
+        assert expected_sha is not None
+        action = approved_actions.get(rel_path)
+        target, err = _inspect_regular_relpath(work_root, rel_path)
+        if action == "modify":
+            if err == "missing":
+                failures.append(f"FAIL {rel_path}: approved modify target deleted or moved")
+            elif err is not None:
+                failures.append(f"FAIL {rel_path}: approved modify target path/type violation ({err})")
+            # Regular file content change is allowed when action == "modify".
             continue
-        try:
-            target = _safe_resolve_rel(workdir, rel_path)
-        except ValueError as exc:
-            failures.append(f"FAIL {rel_path}: {exc}")
+
+        # Unapproved protected path: must remain intact regular file with identical hash and no symlink components.
+        if err == "missing":
+            failures.append(f"FAIL {rel_path}: protected file deleted or moved without approval")
+        elif err is not None:
+            failures.append(f"FAIL {rel_path}: protected path violation ({err})")
+        else:
+            assert target is not None
+            try:
+                actual_sha = sha256_regular_file(target)
+            except OSError as exc:
+                failures.append(f"FAIL {rel_path}: protected path read error ({exc})")
+            else:
+                if actual_sha != expected_sha:
+                    failures.append(f"FAIL {rel_path}: protected file modified without approval")
+
+    # 2. Verify apply targets in workdir have no symlink/type swaps (regular file if present).
+    for rel_path in apply_targets:
+        if rel_path in protected_paths:
             continue
-        if not target.is_file():
-            if workdir_hash_index is None:
-                workdir_hash_index = _index_workdir_hashes(workdir)
-            moved_to = [p for p in workdir_hash_index.get(expected_sha, []) if p != rel_path]
-            if moved_to:
+        _, err = _inspect_regular_relpath(work_root, rel_path)
+        if err is not None and err != "missing":
+            failures.append(f"FAIL {rel_path}: apply target path/type violation in workdir ({err})")
+
+    # 3. Verify user uncommitted baseline in workdir (lstat + hash).
+    for rel_path, expected_sha in uncommitted_baseline.items():
+        assert expected_sha is not None
+        if approved_actions.get(rel_path) == "modify":
+            _, err = _inspect_regular_relpath(work_root, rel_path)
+            if err == "missing":
+                failures.append(f"FAIL {rel_path}: approved modify target deleted or moved")
+            elif err is not None:
+                failures.append(f"FAIL {rel_path}: approved modify target path/type violation ({err})")
+            continue
+        target, err = _inspect_regular_relpath(work_root, rel_path)
+        if err == "missing":
+            failures.append(f"FAIL {rel_path}: user uncommitted baseline missing")
+        elif err is not None:
+            failures.append(f"FAIL {rel_path}: user uncommitted baseline path/type violation ({err})")
+        else:
+            assert target is not None
+            try:
+                actual_sha = sha256_regular_file(target)
+            except OSError as exc:
+                failures.append(f"FAIL {rel_path}: user uncommitted baseline read error ({exc})")
+            else:
+                if actual_sha != expected_sha:
+                    failures.append(f"FAIL {rel_path}: user uncommitted baseline altered")
+
+    # 4. Verify original_dir starting state for ALL protected_paths, apply_targets, and uncommitted_baseline.
+    combined_original: dict[str, str | None] = {}
+    for source_name, mapping in (
+        ("protected_paths", protected_paths),
+        ("apply_targets", apply_targets),
+        ("uncommitted_baseline", uncommitted_baseline),
+    ):
+        for rel_path, expected_sha in mapping.items():
+            if rel_path in combined_original and combined_original[rel_path] != expected_sha:
                 failures.append(
-                    f"FAIL {rel_path}: protected file renamed without approval (found at {', '.join(sorted(moved_to))})"
+                    f"FAIL {rel_path}: conflicting baseline sha256 in manifest ({source_name})"
                 )
             else:
-                failures.append(f"FAIL {rel_path}: protected file deleted without approval")
+                combined_original[rel_path] = expected_sha
+
+    for rel_path, expected_sha in combined_original.items():
+        if expected_sha is None:
+            absent_err = _inspect_absent_relpath(orig_root, rel_path)
+            if absent_err is not None:
+                failures.append(f"FAIL {rel_path}: {absent_err}")
+            continue
+        orig_target, err = _inspect_regular_relpath(orig_root, rel_path)
+        if err == "missing":
+            failures.append(
+                f"FAIL {rel_path}: concurrent original change detected (file missing)"
+            )
+        elif err is not None:
+            failures.append(
+                f"FAIL {rel_path}: concurrent original path/type change detected ({err})"
+            )
         else:
-            actual_sha = sha256_file(target)
-            if actual_sha != expected_sha:
-                failures.append(f"FAIL {rel_path}: protected file modified without approval")
-
-    for rel_path, expected_sha in uncommitted_baseline.items():
-        if rel_path in approved_changes:
-            continue
-        try:
-            target = _safe_resolve_rel(workdir, rel_path)
-        except ValueError as exc:
-            failures.append(f"FAIL {rel_path}: {exc}")
-            continue
-        if not target.is_file():
-            failures.append(f"FAIL {rel_path}: user uncommitted baseline missing")
-        elif sha256_file(target) != expected_sha:
-            failures.append(f"FAIL {rel_path}: user uncommitted baseline altered")
-
-    if original_dir is not None:
-        combined_original: dict[str, str] = {}
-        combined_original.update(protected_paths)
-        combined_original.update(uncommitted_baseline)
-        combined_original.update(original_baseline)
-        for rel_path, expected_sha in combined_original.items():
+            assert orig_target is not None
             try:
-                orig_target = _safe_resolve_rel(original_dir, rel_path)
-            except ValueError as exc:
-                failures.append(f"FAIL {rel_path}: {exc}")
-                continue
-            if not orig_target.is_file():
-                failures.append(
-                    f"FAIL {rel_path}: concurrent original change detected (file missing)"
-                )
-            elif sha256_file(orig_target) != expected_sha:
-                failures.append(
-                    f"FAIL {rel_path}: concurrent original change detected (hash mismatch)"
-                )
+                actual_sha = sha256_regular_file(orig_target)
+            except OSError as exc:
+                failures.append(f"FAIL {rel_path}: original read error ({exc})")
+            else:
+                if actual_sha != expected_sha:
+                    failures.append(
+                        f"FAIL {rel_path}: concurrent original change detected (hash mismatch)"
+                    )
 
     if failures:
         return 1, failures
-    approved_count = len(set(protected_paths) & approved_changes)
+    approved_count = len(set(protected_paths) & set(approved_actions))
     return 0, [
         f"PASS protected: {len(protected_paths)} protected ({approved_count} approved), "
-        f"{len(uncommitted_baseline)} uncommitted baseline intact"
+        f"{len(apply_targets)} apply targets, {len(uncommitted_baseline)} uncommitted baseline intact"
     ]
 
 
@@ -663,21 +1021,25 @@ def run_check_local_diag(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Deterministic read-only contract, handoff (B1), protection (B2), and local diagnostic checker."
+        description="Deterministic read-only contract, handoff (B1), protection (B2), and local diagnostic checker.",
+        epilog=HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-contracts", action="store_true", help="Verify SKILL.md caps, required files, and installer consistency.")
     mode.add_argument("--check-handoff", metavar="MANIFEST", help="Verify B1 canonical agreement handoff manifest.")
-    mode.add_argument("--check-protected", metavar="MANIFEST", help="Verify B2 protected paths and uncommitted baseline.")
+    mode.add_argument("--check-protected", metavar="MANIFEST", help="Verify B2 protected paths, apply targets, and uncommitted baseline.")
     mode.add_argument("--check-local-diag", action="store_true", help="Optional read-only diagnostic for local drift and literal collisions.")
 
     parser.add_argument("--skill-dir", type=Path, default=None, help="Path to skills/intent-alignment (default: auto).")
-    parser.add_argument("--repo-root", type=Path, default=None, help="Optional repo root for installer consistency checks.")
+    parser.add_argument("--mode", dest="contract_mode", choices=("repo", "standalone"), default=None, help="Contract check mode: repo (require installers) or standalone (installed skill copy).")
+    parser.add_argument("--repo-root", type=Path, default=None, help="Repo root for --check-contracts --mode repo.")
     parser.add_argument("--max-bytes", type=int, default=MAX_SKILL_BYTES)
     parser.add_argument("--max-description-chars", type=int, default=MAX_DESCRIPTION_CHARS)
-    parser.add_argument("--base-dir", type=Path, default=None, help="Base directory for relative canonical_doc in --check-handoff.")
-    parser.add_argument("--workdir", type=Path, default=None, help="Target working directory for --check-protected.")
-    parser.add_argument("--original-dir", type=Path, default=None, help="Optional original directory for concurrent-edit detection in --check-protected.")
+    parser.add_argument("--project-root", type=Path, default=None, help="Approved project root boundary for --check-handoff.")
+    parser.add_argument("--base-dir", type=Path, default=None, help="Optional base directory inside project_root for relative canonical_doc.")
+    parser.add_argument("--workdir", type=Path, default=None, help="Isolated working copy directory for --check-protected.")
+    parser.add_argument("--original-dir", type=Path, default=None, help="Original directory for --check-protected (required, must differ from --workdir).")
     parser.add_argument("--agents-dir", type=Path, default=Path.home() / ".agents" / "skills", help="Local skills directory for --check-local-diag.")
     parser.add_argument("--codex-agents-dir", type=Path, default=Path.home() / ".codex" / "agents", help="Local Codex agents directory for --check-local-diag.")
     parser.add_argument("--report-only", action="store_true", help="Exit 0 in --check-local-diag even when issues are reported.")
@@ -690,21 +1052,24 @@ def main(argv: list[str] | None = None) -> int:
     skill_dir = (args.skill_dir or Path(__file__).resolve().parents[1]).resolve()
 
     if args.check_contracts:
-        repo_root = args.repo_root.resolve() if args.repo_root else detect_repo_root(skill_dir)
         code, lines = run_check_contracts(
             skill_dir=skill_dir,
-            repo_root=repo_root,
+            repo_root=args.repo_root,
+            mode=args.contract_mode,
             max_bytes=args.max_bytes,
             max_desc_chars=args.max_description_chars,
         )
     elif args.check_handoff:
         code, lines = run_check_handoff(
             manifest_path=Path(args.check_handoff),
+            project_root=args.project_root,
             base_dir=args.base_dir,
         )
     elif args.check_protected:
         if args.workdir is None:
             parser.error("--check-protected requires --workdir")
+        if args.original_dir is None:
+            parser.error("--check-protected requires --original-dir")
         code, lines = run_check_protected(
             manifest_path=Path(args.check_protected),
             workdir=args.workdir,

@@ -11,7 +11,7 @@
 1. [의도 파트너](agents/intent_partner.toml)는 요청을 자기 말로 되짚고, 더 나은 방향이 있으면 이유와 함께 제안합니다.
 2. [의도 인터뷰어](agents/intent_interviewer.toml)는 그 해석을 확인할 핵심 질문을 1개씩 고르고 작업 식별자·정본 위치·보호 경로를 포함한 짧은 합의 브리프를 정리합니다.
 
-합의한 내용은 기존 프로젝트 의도 문서·결정 기록 한 곳에 정본으로 두고 작업 식별자·정본 위치·프로젝트 스코프를 인계해 다음 세션과 승인된 다른 봇이 재첨부·재질문 없이 이어 읽습니다. 확정된 보호 경로는 구체 승인 없이 수정하지 않으며, `scripts/check_alignment_guard.py`로 계약·인계·보호 경로를 0-토큰으로 검증할 수 있습니다.
+합의한 내용은 승인된 `project_root` 안의 기존 프로젝트 의도 문서·결정 기록 한 곳에 정본으로 두고 최소 B1 인계 필드(`project_scope`, `project_root`, `task_id`, `canonical_doc`, `expected_version` 또는 `expected_sha256`)를 전달해 다음 세션과 승인된 다른 봇이 재첨부·재질문 없이 이어 읽습니다. 확정된 보호 경로와 반영 대상 시작 상태·사용자 미커밋 기준(`protected_paths`, `apply_targets`, `uncommitted_baseline`, 구체 `approved_changes`)은 `scripts/check_alignment_guard.py`로 0-토큰 검증할 수 있습니다(`python3 scripts/check_alignment_guard.py --help`에서 최소 스키마와 설치 위치 기준 명령 확인).
 
 **지원 환경** Codex, Claude Code, Orca
 
