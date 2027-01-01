@@ -539,6 +539,107 @@ class HandoffB1Tests(unittest.TestCase):
             code_ok, lines_ok = guard.run_check_handoff(manifest, project_root=root)
             self.assertEqual(code_ok, 0, lines_ok)
 
+    def test_manifest_project_root_required_and_pins_nested_canonical_doc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "workspace"
+            child = parent / "subproj"
+            child.mkdir(parents=True)
+
+            parent_doc = parent / "decisions.json"
+            parent_doc.write_text(
+                json.dumps(
+                    {
+                        "project_scope": "proj-sub",
+                        "task_id": "T-202",
+                        "version": "parent-v1",
+                        "agreement": "Wrong parent agreement",
+                        "preservation": ["Parent file"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            child_doc = child / "decisions.json"
+            child_doc.write_text(
+                json.dumps(
+                    {
+                        "project_scope": "proj-sub",
+                        "task_id": "T-202",
+                        "version": "child-v2",
+                        "agreement": "Child project agreement",
+                        "preservation": ["Keep child A.txt"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            manifest = child / "handoff.json"
+            # 1) Missing manifest project_root fails even when CLI --project-root is supplied
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "project_scope": "proj-sub",
+                        "task_id": "T-202",
+                        "canonical_doc": "decisions.json",
+                        "expected_version": "child-v2",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code_no_root, lines_no_root = guard.run_check_handoff(manifest, project_root=parent)
+            self.assertEqual(code_no_root, 1)
+            self.assertIn("project_root", lines_no_root[0])
+
+            # 2) Relative canonical_doc resolves strictly against manifest.project_root (child), not CLI parent
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "project_scope": "proj-sub",
+                        "project_root": str(child),
+                        "task_id": "T-202",
+                        "canonical_doc": "decisions.json",
+                        "expected_version": "child-v2",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code_child, lines_child = guard.run_check_handoff(manifest, project_root=parent)
+            self.assertEqual(code_child, 0, lines_child)
+            self.assertIn(str(child_doc.resolve()), lines_child[0])
+
+            # 3) Expecting parent version fails because child doc is pinned (never falls back to parent)
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "project_scope": "proj-sub",
+                        "project_root": str(child),
+                        "task_id": "T-202",
+                        "canonical_doc": "decisions.json",
+                        "expected_version": "parent-v1",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code_mismatch, lines_mismatch = guard.run_check_handoff(manifest, project_root=parent)
+            self.assertEqual(code_mismatch, 1)
+            self.assertIn("version conflict", lines_mismatch[0])
+
+            # 4) Traversing up to parent from child manifest.project_root is blocked
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "project_scope": "proj-sub",
+                        "project_root": str(child),
+                        "task_id": "T-202",
+                        "canonical_doc": "../decisions.json",
+                        "expected_version": "parent-v1",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code_up, lines_up = guard.run_check_handoff(manifest, project_root=parent)
+            self.assertEqual(code_up, 1)
+            self.assertIn("outside approved project_root", lines_up[0])
+
 
 class ProtectedPathsB2Tests(unittest.TestCase):
     def _setup_workspace(self, root: Path):
@@ -716,27 +817,53 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             self.assertEqual(code_bare, 1)
             self.assertIn("bare paths rejected", lines_bare[0])
 
-            # 2) Valid concrete {"path": "A.txt", "action": "modify"} allows regular-file content edit
+            # 2) Approved modify on A without listing A in apply_targets fails
+            orig_miss, work_miss, manifest_miss, data_miss = self._setup_workspace(root / "case_missing_apply")
+            data_miss["approved_changes"] = [{"path": "A.txt", "action": "modify", "reason": "user approved"}]
+            manifest_miss.write_text(json.dumps(data_miss), encoding="utf-8")
+            (work_miss / "A.txt").write_text("approved A v2\n", encoding="utf-8")
+            code_miss, lines_miss = guard.run_check_protected(manifest_miss, work_miss, orig_miss)
+            self.assertEqual(code_miss, 1)
+            self.assertTrue(
+                any("A.txt" in l and "missing from apply_targets" in l for l in lines_miss),
+                lines_miss,
+            )
+
+            # 3) Unapproved protected path A listed in apply_targets fails even when A bytes are unchanged
+            orig_unapp, work_unapp, manifest_unapp, data_unapp = self._setup_workspace(root / "case_unapproved_apply")
+            data_unapp["apply_targets"]["A.txt"] = _sha256(orig_unapp / "A.txt")
+            manifest_unapp.write_text(json.dumps(data_unapp), encoding="utf-8")
+            code_unapp, lines_unapp = guard.run_check_protected(manifest_unapp, work_unapp, orig_unapp)
+            self.assertEqual(code_unapp, 1)
+            self.assertTrue(
+                any("A.txt" in l and "unapproved protected path cannot be listed in apply_targets" in l for l in lines_unapp),
+                lines_unapp,
+            )
+
+            # 4) Valid concrete {"path": "A.txt", "action": "modify"} WITH A in apply_targets allows regular-file content edit
             orig2, work2, manifest2, data2 = self._setup_workspace(root / "case_ok")
             data2["approved_changes"] = [{"path": "A.txt", "action": "modify", "reason": "user approved"}]
+            data2["apply_targets"]["A.txt"] = _sha256(orig2 / "A.txt")
             manifest2.write_text(json.dumps(data2), encoding="utf-8")
             (work2 / "A.txt").write_text("approved A v2\n", encoding="utf-8")
             code_ok, lines_ok = guard.run_check_protected(manifest2, work2, orig2)
             self.assertEqual(code_ok, 0, lines_ok)
             self.assertIn("1 approved", lines_ok[0])
 
-            # 3) Concrete modify approval still blocks deletion
+            # 5) Concrete modify approval still blocks deletion
             orig3, work3, manifest3, data3 = self._setup_workspace(root / "case_del")
             data3["approved_changes"] = [{"path": "A.txt", "action": "modify"}]
+            data3["apply_targets"]["A.txt"] = _sha256(orig3 / "A.txt")
             manifest3.write_text(json.dumps(data3), encoding="utf-8")
             (work3 / "A.txt").unlink()
             code_del, lines_del = guard.run_check_protected(manifest3, work3, orig3)
             self.assertEqual(code_del, 1)
             self.assertTrue(any("approved modify target deleted or moved" in l for l in lines_del), lines_del)
 
-            # 4) Concrete modify approval still blocks symlink replacement
+            # 6) Concrete modify approval still blocks symlink replacement
             orig4, work4, manifest4, data4 = self._setup_workspace(root / "case_link")
             data4["approved_changes"] = [{"path": "A.txt", "action": "modify"}]
+            data4["apply_targets"]["A.txt"] = _sha256(orig4 / "A.txt")
             manifest4.write_text(json.dumps(data4), encoding="utf-8")
             alt = work4 / "alt.txt"
             alt.write_text("approved A v2\n", encoding="utf-8")
@@ -757,6 +884,24 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(_snapshot_tree(orig), orig_before)
             self.assertEqual(_snapshot_tree(work), work_before)
+
+    def test_b2_sha256_streams_in_65536_byte_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            big = Path(tmp) / "big.bin"
+            payload = b"x" * (65536 * 2 + 17)
+            big.write_bytes(payload)
+            read_sizes: list[int] = []
+            real_read = os.read
+
+            def spy_os_read(fd: int, n: int) -> bytes:
+                read_sizes.append(n)
+                return real_read(fd, n)
+
+            with patch.object(guard.os, "read", side_effect=spy_os_read):
+                digest = guard.sha256_regular_file(big)
+            self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
+            self.assertTrue(all(size == 65536 for size in read_sizes))
+            self.assertGreaterEqual(len(read_sizes), 3)
 
 
 class LocalDiagTests(unittest.TestCase):

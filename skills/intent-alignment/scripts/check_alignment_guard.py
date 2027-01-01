@@ -82,7 +82,22 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def sha256_regular_file(path: Path) -> str:
-    return sha256_bytes(_read_regular_file_bytes_nofollow(path))
+    """Stream-hash a regular file in 65536-byte chunks without following a leaf symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
 
 
 def _validate_rel_parts(rel_path: str) -> tuple[str, ...]:
@@ -525,25 +540,26 @@ def run_check_handoff(
             return 1, [f"FAIL {manifest_path}: missing required string field '{field_name}'"]
 
     manifest_root_raw = manifest.get("project_root")
+    if not isinstance(manifest_root_raw, str) or not manifest_root_raw.strip():
+        return 1, [f"FAIL {manifest_path}: missing required string field 'project_root'"]
+
+    m_root = Path(manifest_root_raw)
+    if not m_root.is_absolute():
+        m_root = manifest_path.parent / m_root
+    if not m_root.is_dir():
+        return 1, [f"FAIL {manifest_path}: manifest project_root does not exist ({m_root})"]
+    manifest_root_resolved = m_root.resolve()
+
     if project_root is not None:
-        approved_root = project_root
-        if isinstance(manifest_root_raw, str) and manifest_root_raw.strip():
-            m_root = Path(manifest_root_raw)
-            if not m_root.is_absolute():
-                m_root = (manifest_path.parent / m_root).resolve()
-            else:
-                m_root = m_root.resolve()
-            try:
-                m_root.relative_to(approved_root.resolve())
-            except ValueError:
-                return 1, [
-                    f"FAIL {manifest_path}: manifest project_root ({m_root}) outside approved project_root ({approved_root.resolve()})"
-                ]
-    elif isinstance(manifest_root_raw, str) and manifest_root_raw.strip():
-        m_root = Path(manifest_root_raw)
-        approved_root = m_root if m_root.is_absolute() else (manifest_path.parent / m_root)
-    else:
-        return 1, [f"FAIL {manifest_path}: missing required approved project_root"]
+        if not project_root.is_dir():
+            return 1, [f"FAIL {manifest_path}: approved project_root does not exist ({project_root})"]
+        approved_boundary = project_root.resolve()
+        try:
+            manifest_root_resolved.relative_to(approved_boundary)
+        except ValueError:
+            return 1, [
+                f"FAIL {manifest_path}: manifest project_root ({manifest_root_resolved}) outside approved project_root ({approved_boundary})"
+            ]
 
     expected_version = manifest.get("expected_version")
     expected_sha256 = manifest.get("expected_sha256")
@@ -556,10 +572,10 @@ def run_check_handoff(
     if has_sha and not SHA256_RE.match(expected_sha256.strip()):
         return 1, [f"FAIL {manifest_path}: invalid expected_sha256 format"]
 
-    # Boundary check BEFORE any file read.
+    # Boundary check BEFORE any file read, pinned strictly to manifest.project_root.
     doc_path, boundary_err = _resolve_doc_within_project_root(
         canonical_doc_raw=canonical_doc_raw,
-        project_root=approved_root,
+        project_root=m_root,
         base_dir=base_dir,
     )
     if boundary_err is not None or doc_path is None:
@@ -788,7 +804,17 @@ def run_check_protected(
                 failures.append(f"FAIL {rel_path}: approved modify target deleted or moved")
             elif err is not None:
                 failures.append(f"FAIL {rel_path}: approved modify target path/type violation ({err})")
-            # Regular file content change is allowed when action == "modify".
+            else:
+                assert target is not None
+                try:
+                    actual_sha = sha256_regular_file(target)
+                except OSError as exc:
+                    failures.append(f"FAIL {rel_path}: approved modify target read error ({exc})")
+                else:
+                    if actual_sha != expected_sha and rel_path not in apply_targets:
+                        failures.append(
+                            f"FAIL {rel_path}: approved modified path missing from apply_targets"
+                        )
             continue
 
         # Unapproved protected path: must remain intact regular file with identical hash and no symlink components.
@@ -806,9 +832,13 @@ def run_check_protected(
                 if actual_sha != expected_sha:
                     failures.append(f"FAIL {rel_path}: protected file modified without approval")
 
-    # 2. Verify apply targets in workdir have no symlink/type swaps (regular file if present).
+    # 2. Verify apply_targets exclude unapproved protected paths and have no symlink/type swaps in workdir.
     for rel_path in apply_targets:
         if rel_path in protected_paths:
+            if approved_actions.get(rel_path) != "modify":
+                failures.append(
+                    f"FAIL {rel_path}: unapproved protected path cannot be listed in apply_targets"
+                )
             continue
         _, err = _inspect_regular_relpath(work_root, rel_path)
         if err is not None and err != "missing":
@@ -818,11 +848,22 @@ def run_check_protected(
     for rel_path, expected_sha in uncommitted_baseline.items():
         assert expected_sha is not None
         if approved_actions.get(rel_path) == "modify":
-            _, err = _inspect_regular_relpath(work_root, rel_path)
+            target, err = _inspect_regular_relpath(work_root, rel_path)
             if err == "missing":
                 failures.append(f"FAIL {rel_path}: approved modify target deleted or moved")
             elif err is not None:
                 failures.append(f"FAIL {rel_path}: approved modify target path/type violation ({err})")
+            else:
+                assert target is not None
+                try:
+                    actual_sha = sha256_regular_file(target)
+                except OSError as exc:
+                    failures.append(f"FAIL {rel_path}: approved modify target read error ({exc})")
+                else:
+                    if actual_sha != expected_sha and rel_path not in apply_targets:
+                        failures.append(
+                            f"FAIL {rel_path}: approved modified path missing from apply_targets"
+                        )
             continue
         target, err = _inspect_regular_relpath(work_root, rel_path)
         if err == "missing":
