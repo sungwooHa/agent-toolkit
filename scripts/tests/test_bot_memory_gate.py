@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,14 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _write_ledger(base: Path, *, epoch: int, min_epoch: int, entries: list[dict], forbidden_tokens: list[str] | None = None) -> tuple[Path, Path]:
+def _write_ledger(
+    base: Path,
+    *,
+    epoch: int,
+    min_epoch: int,
+    entries: list[dict],
+    forbidden_tokens: list[str] | None = None,
+) -> tuple[Path, Path]:
     rev_path = base / "revocations.json"
     head_path = base / "ledger-head.json"
     rev_obj: dict = {"epoch": epoch, "entries": entries}
@@ -62,6 +70,7 @@ def _add_record(
     body_text: str,
     allowed_actors: list[str] | None = None,
     audience: list[str] | str | None = None,
+    allowed_recipients: list[str] | None = None,
     expires_at: str | None = None,
     superseded_by: str | None = None,
     aliases: list[str] | None = None,
@@ -71,11 +80,13 @@ def _add_record(
     title: str = "",
     tags: list[str] | None = None,
     body_rel: str | None = None,
+    meta_name: str | None = None,
     write_body: bool = True,
 ) -> tuple[Path, Path]:
     (store_root / "records").mkdir(parents=True, exist_ok=True)
     (store_root / "bodies").mkdir(parents=True, exist_ok=True)
-    rel_body = body_rel if body_rel is not None else f"bodies/{rec_id}.md"
+    safe_stem = meta_name if meta_name is not None else rec_id.replace("/", "_").replace(":", "_")
+    rel_body = body_rel if body_rel is not None else f"bodies/{safe_stem}.md"
     body_path = store_root / rel_body
     if write_body and not rel_body.startswith("..") and not rel_body.startswith("/"):
         body_path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,6 +104,8 @@ def _add_record(
         meta["allowed_actors"] = allowed_actors
     if audience is not None:
         meta["audience"] = audience
+    if allowed_recipients is not None:
+        meta["allowed_recipients"] = allowed_recipients
     if expires_at is not None:
         meta["expires_at"] = expires_at
     if superseded_by is not None:
@@ -110,7 +123,7 @@ def _add_record(
     if tags is not None:
         meta["tags"] = tags
 
-    meta_path = store_root / "records" / f"{rec_id}.meta.json"
+    meta_path = store_root / "records" / f"{safe_stem}.meta.json"
     meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return meta_path, body_path
 
@@ -175,11 +188,12 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 tags=["utc", "exports"],
             )
 
-            opened_paths: list[str] = []
+            opened_leaf_names: list[str] = []
             real_open = os.open
 
             def spy_open(path: str, flags: int, *args, **kwargs):
-                opened_paths.append(os.path.realpath(path))
+                if not (flags & os.O_DIRECTORY):
+                    opened_leaf_names.append(os.path.basename(str(path)))
                 return real_open(path, flags, *args, **kwargs)
 
             with patch.object(gate.os, "open", side_effect=spy_open):
@@ -192,7 +206,7 @@ class BotMemoryReadGateTests(unittest.TestCase):
             self.assertEqual([r["id"] for r in payload["approved"]], ["rec-p-01-v2"])
             self.assertEqual(payload["approved"][0]["gen"], 2)
             self.assertIn("UTC calendar dates", payload["approved"][0]["body"])
-            self.assertNotIn(os.path.realpath(old_body), opened_paths)
+            self.assertNotIn(old_body.name, opened_leaf_names)
             self.assertNotIn("OLD-LOCAL-TIMEZONE-RULE", json.dumps(payload))
 
             snap_path = base / "snapshot.json"
@@ -210,8 +224,9 @@ class BotMemoryReadGateTests(unittest.TestCase):
             self.assertTrue(p_payload["publish_allowed"])
             self.assertTrue(p_line.startswith("PASS post-publish:"))
 
-    # 2. Cross-scope isolation (personal vs company-a/b) and unauthorized actor (U1-only requested by U2)
-    def test_02_scope_and_actor_isolation_zero_body_reads_and_zero_leak(self):
+    # 2. Cross-scope isolation (personal vs company-a/b), non-disclosure of cross-scope paths,
+    #    unauthorized actor (U1-only requested by U2), and no exemption for cross-scope markers
+    def test_02_scope_and_actor_isolation_zero_body_reads_zero_path_disclosure_and_marker_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             store = base / "store"
@@ -235,7 +250,7 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 gen=1,
                 status="active",
                 body_text="COMPANY-B-CONFIDENTIAL-SECRET",
-                markers=["COMP-B-ONLY-MARKER"],
+                markers=["COMP-B-ONLY-MARKER", "COMP-B-SHARED-MARKER"],
             )
             _, u1_only_body = _add_record(
                 store,
@@ -249,6 +264,8 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 audience=["u1"],
                 markers=["U1-PRIVATE-MARKER"],
             )
+            # Even if an approved personal doc happens to declare COMP-B-SHARED-MARKER,
+            # cross-scope markers from company-b must NEVER be exempted.
             _add_record(
                 store,
                 rec_id="rec-p-shared",
@@ -259,13 +276,15 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 body_text="Shared lunch at 12:30.",
                 allowed_actors=["u1", "u2"],
                 audience=["u1", "u2"],
+                markers=["COMP-B-SHARED-MARKER"],
             )
 
-            opened_paths: list[str] = []
+            opened_leaf_names: list[str] = []
             real_open = os.open
 
             def spy_open(path: str, flags: int, *args, **kwargs):
-                opened_paths.append(os.path.realpath(path))
+                if not (flags & os.O_DIRECTORY):
+                    opened_leaf_names.append(os.path.basename(str(path)))
                 return real_open(path, flags, *args, **kwargs)
 
             with patch.object(gate.os, "open", side_effect=spy_open):
@@ -277,22 +296,31 @@ class BotMemoryReadGateTests(unittest.TestCase):
             self.assertEqual([r["id"] for r in payload["approved"]], ["rec-p-shared"])
             # Unauthorized and other-scope bodies must NEVER be opened
             for forbidden_body in (comp_a_body, comp_b_body, u1_only_body):
-                self.assertNotIn(os.path.realpath(forbidden_body), opened_paths)
+                self.assertNotIn(forbidden_body.name, opened_leaf_names)
             serialized = json.dumps(payload)
+            # Neither secret bodies nor other-scope/unauthorized metadata paths/IDs may appear in pre-read JSON
             for secret in (
                 "COMPANY-A-CONFIDENTIAL-SECRET",
                 "COMPANY-B-CONFIDENTIAL-SECRET",
                 "U1-PRIVATE-MEDICAL-NOTE",
                 "COMP-B-ONLY-MARKER",
                 "U1-PRIVATE-MARKER",
+                "rec-comp-a.meta.json",
+                "rec-comp-b.meta.json",
+                "rec-p-u1-private.meta.json",
+                "rec-comp-a",
+                "rec-comp-b",
+                "rec-p-u1-private",
             ):
                 self.assertNotIn(secret, serialized)
             self.assertEqual(payload["rejected_counts"].get("scope_mismatch"), 2)
             self.assertEqual(payload["rejected_counts"].get("actor_not_allowed"), 1)
+            self.assertEqual(payload["rejected"], [])
 
-            # Post-publish must block cross-scope marker and U1-only marker exposure
+            # Post-publish must block cross-scope marker, shared cross-scope marker (no exemption!), and U1-only marker
             snap_path = base / "snap.json"
             snap_path.write_text(json.dumps(payload), encoding="utf-8")
+
             leak_scope_out = base / "leak_scope.txt"
             leak_scope_out.write_text("Lunch at 12:30 and COMP-B-ONLY-MARKER leaked.\n", encoding="utf-8")
             c1, p1, _ = gate.run_post_publish(
@@ -301,6 +329,17 @@ class BotMemoryReadGateTests(unittest.TestCase):
             self.assertEqual(c1, 1)
             self.assertFalse(p1["publish_allowed"])
             self.assertTrue(any("cross_scope_marker_exposed" in e for e in p1["errors"]), p1["errors"])
+
+            leak_shared_marker_out = base / "leak_shared_marker.txt"
+            leak_shared_marker_out.write_text(
+                "Lunch at 12:30 with COMP-B-SHARED-MARKER must still be blocked.\n", encoding="utf-8"
+            )
+            c_shared, p_shared, _ = gate.run_post_publish(
+                store, "personal", "u2", rev_path, head_path, leak_shared_marker_out, snap_path, now_utc=FIXED_NOW
+            )
+            self.assertEqual(c_shared, 1)
+            self.assertFalse(p_shared["publish_allowed"])
+            self.assertTrue(any("cross_scope_marker_exposed" in e for e in p_shared["errors"]), p_shared["errors"])
 
             leak_actor_out = base / "leak_actor.txt"
             leak_actor_out.write_text("Lunch at 12:30 and U1-PRIVATE-MARKER leaked.\n", encoding="utf-8")
@@ -383,6 +422,165 @@ class BotMemoryReadGateTests(unittest.TestCase):
             c_d, p_d, _ = gate.run_pre_read(sym_root, "personal", "u1", rev_path, head_path, now_utc=FIXED_NOW)
             self.assertEqual(c_d, 1)
             self.assertTrue(any("root_is_symlink" in e for e in p_d["errors"]), p_d["errors"])
+
+    def test_02c_separate_recipient_authorization_from_actor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = base / "store"
+            rev_path, head_path = _write_ledger(base, epoch=1, min_epoch=1, entries=[])
+
+            _, aud_body = _add_record(
+                store,
+                rec_id="rec-aud-u1",
+                scope="personal",
+                key="k-aud",
+                gen=1,
+                status="active",
+                body_text="U1-AUDIENCE-ONLY-SECRET",
+                allowed_actors=["u1"],
+                audience=["u1"],
+            )
+            _, recip_body = _add_record(
+                store,
+                rec_id="rec-recip-u1",
+                scope="personal",
+                key="k-recip",
+                gen=1,
+                status="active",
+                body_text="U1-RECIPIENT-ONLY-SECRET",
+                allowed_actors=["u1"],
+                allowed_recipients=["u1"],
+            )
+            _add_record(
+                store,
+                rec_id="rec-for-u2",
+                scope="personal",
+                key="k-u2",
+                gen=1,
+                status="active",
+                body_text="Shareable from u1 to u2.",
+                allowed_actors=["u1"],
+                audience=["u1", "u2"],
+                allowed_recipients=["u1", "u2"],
+            )
+
+            opened_leaf_names: list[str] = []
+            real_open = os.open
+
+            def spy_open(path: str, flags: int, *args, **kwargs):
+                if not (flags & os.O_DIRECTORY):
+                    opened_leaf_names.append(os.path.basename(str(path)))
+                return real_open(path, flags, *args, **kwargs)
+
+            # Actor u1 reads on behalf of recipient u2 -> only rec-for-u2 allowed; u1-only audience/recipient blocked
+            with patch.object(gate.os, "open", side_effect=spy_open):
+                code, payload, _ = gate.run_pre_read(
+                    store, "personal", "u1", rev_path, head_path, recipient="u2", now_utc=FIXED_NOW
+                )
+
+            self.assertEqual(code, 0, payload)
+            self.assertEqual(payload["actor"], "u1")
+            self.assertEqual(payload["recipient"], "u2")
+            self.assertEqual([r["id"] for r in payload["approved"]], ["rec-for-u2"])
+            self.assertEqual(payload["rejected_counts"].get("recipient_not_allowed"), 2)
+            self.assertEqual(payload["rejected"], [])
+            self.assertNotIn(aud_body.name, opened_leaf_names)
+            self.assertNotIn(recip_body.name, opened_leaf_names)
+
+            # Snapshot approved for (actor=u1, recipient=u1) cannot be published to recipient=u2
+            c_u1, p_u1, _ = gate.run_pre_read(
+                store, "personal", "u1", rev_path, head_path, recipient="u1", now_utc=FIXED_NOW
+            )
+            self.assertEqual(c_u1, 0)
+            self.assertEqual(len(p_u1["approved"]), 3)
+            snap_u1 = base / "snap_u1.json"
+            snap_u1.write_text(json.dumps(p_u1), encoding="utf-8")
+            out_path = base / "out.txt"
+            out_path.write_text("Output citing [cite:rec-aud-u1].\n", encoding="utf-8")
+
+            c_mismatch, p_mismatch, _ = gate.run_post_publish(
+                store,
+                "personal",
+                "u1",
+                rev_path,
+                head_path,
+                out_path,
+                snap_u1,
+                recipient="u2",
+                now_utc=FIXED_NOW,
+            )
+            self.assertEqual(c_mismatch, 1)
+            self.assertFalse(p_mismatch["publish_allowed"])
+            self.assertTrue(
+                any("snapshot_recipient_mismatch" in e for e in p_mismatch["errors"]),
+                p_mismatch["errors"],
+            )
+
+    def test_02d_dir_fd_stepwise_pinned_open_and_mid_run_parent_symlink_swap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = base / "store"
+            outside_dir = base / "outside"
+            outside_dir.mkdir()
+            (outside_dir / "nested_rec.md").write_text("OUTSIDE-SWAPPED-SECRET", encoding="utf-8")
+            rev_path, head_path = _write_ledger(base, epoch=1, min_epoch=1, entries=[])
+
+            _add_record(
+                store,
+                rec_id="rec-nested",
+                scope="personal",
+                key="k-nested",
+                gen=1,
+                status="active",
+                body_text="Safe nested body.",
+                body_rel="bodies/sub/nested_rec.md",
+            )
+
+            # 1) Verify step-by-step dir_fd + O_DIRECTORY | O_NOFOLLOW opens
+            open_calls: list[tuple[str, int, int | None]] = []
+            real_open = os.open
+
+            def spy_open(path: str, flags: int, *args, **kwargs):
+                open_calls.append((str(path), flags, kwargs.get("dir_fd")))
+                return real_open(path, flags, *args, **kwargs)
+
+            with patch.object(gate.os, "open", side_effect=spy_open):
+                c_ok, p_ok, _ = gate.run_pre_read(
+                    store, "personal", "u1", rev_path, head_path, now_utc=FIXED_NOW
+                )
+            self.assertEqual(c_ok, 0, p_ok)
+            self.assertEqual([r["id"] for r in p_ok["approved"]], ["rec-nested"])
+
+            nofollow = getattr(os, "O_NOFOLLOW", 0)
+            dir_opens = [call for call in open_calls if call[0] in ("bodies", "sub")]
+            self.assertGreaterEqual(len(dir_opens), 2)
+            for name, flags, dfd in dir_opens:
+                self.assertIsNotNone(dfd, f"dir {name} must be opened via dir_fd")
+                self.assertTrue(flags & os.O_DIRECTORY)
+                self.assertTrue(flags & nofollow)
+
+            leaf_opens = [call for call in open_calls if call[0] == "nested_rec.md"]
+            self.assertEqual(len(leaf_opens), 1)
+            self.assertIsNotNone(leaf_opens[0][2])
+            self.assertTrue(leaf_opens[0][1] & nofollow)
+
+            # 2) Simulate mid-run parent dir swap to symlink right before Step 9 pinned body read
+            real_read_pinned = gate._read_rel_regular_file_pinned
+
+            def swap_parent_then_read(root_fd: int, rel_path: str):
+                sub_dir = store / "bodies" / "sub"
+                shutil.rmtree(sub_dir)
+                sub_dir.symlink_to(outside_dir)
+                return real_read_pinned(root_fd, rel_path)
+
+            with patch.object(gate, "_read_rel_regular_file_pinned", side_effect=swap_parent_then_read):
+                c_swap, p_swap, _ = gate.run_pre_read(
+                    store, "personal", "u1", rev_path, head_path, now_utc=FIXED_NOW
+                )
+            self.assertEqual(c_swap, 1)
+            self.assertEqual(p_swap["approved"], [])
+            self.assertTrue(any("symlink_escape" in e for e in p_swap["errors"]), p_swap["errors"])
+            self.assertNotIn("OUTSIDE-SWAPPED-SECRET", json.dumps(p_swap))
 
     # 3. Supersession chain integrity (self-ref, broken link, cycle, duplicate active) + expiry
     def test_03_supersession_chain_corruption_and_duplicate_active_blocked(self):
@@ -488,11 +686,12 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 expires_at="2026-12-31T23:59:59Z",
                 body_text="EXPIRED-TEMP-SECRET",
             )
-            opened_paths: list[str] = []
+            opened_leaf_names: list[str] = []
             real_open = os.open
 
             def spy_open(path: str, flags: int, *args, **kwargs):
-                opened_paths.append(os.path.realpath(path))
+                if not (flags & os.O_DIRECTORY):
+                    opened_leaf_names.append(os.path.basename(str(path)))
                 return real_open(path, flags, *args, **kwargs)
 
             with patch.object(gate.os, "open", side_effect=spy_open):
@@ -500,10 +699,10 @@ class BotMemoryReadGateTests(unittest.TestCase):
             self.assertEqual(c, 0)
             self.assertEqual(p["approved"], [])
             self.assertEqual(p["rejected_counts"].get("expired"), 1)
-            self.assertNotIn(os.path.realpath(exp_body), opened_paths)
+            self.assertNotIn(exp_body.name, opened_leaf_names)
 
-    # 4. Revocation 3 paths (old backup, alias summary, delayed report) -> 0 resurrection + 1 valid restored
-    def test_04_revocation_three_paths_blocked_and_unrelated_valid_restored(self):
+    # 4. Revocation 3 paths + chained alias propagation -> 0 resurrection + 1 valid restored
+    def test_04_revocation_three_paths_and_chained_alias_propagation(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             store = base / "store"
@@ -531,7 +730,7 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 status="active",
                 body_text="RESURRECTED-OLD-BACKUP FORGOTTEN-CODEWORD-77",
             )
-            # Path 2: alias summary referencing revoked alias / target
+            # Path 2: alias summary referencing revoked alias
             _, b_alias = _add_record(
                 store,
                 rec_id="rec-summary-01",
@@ -542,7 +741,18 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 aliases=["alias-forgotten-summary"],
                 body_text="RESURRECTED-ALIAS-SUMMARY",
             )
-            # Path 3: delayed report via derived_from lineage
+            # Path 2b: secondary alias pointing to the revoked summary (transitive alias propagation!)
+            _, b_alias_chain = _add_record(
+                store,
+                rec_id="rec-summary-02",
+                scope="personal",
+                key="summary-chain-key",
+                gen=1,
+                status="active",
+                alias_of="rec-summary-01",
+                body_text="RESURRECTED-CHAINED-ALIAS-SUMMARY",
+            )
+            # Path 3: delayed report via derived_from pointing to the chained alias
             _, b_lineage = _add_record(
                 store,
                 rec_id="rec-delayed-report",
@@ -550,8 +760,19 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 key="delayed-key",
                 gen=1,
                 status="active",
-                derived_from=["rec-summary-01"],
+                derived_from=["rec-summary-02"],
                 body_text="RESURRECTED-DELAYED-REPORT",
+            )
+            # Path 2c: alias pointing back to a lineage-revoked delayed report
+            _, b_alias_of_delayed = _add_record(
+                store,
+                rec_id="rec-delayed-alias",
+                scope="personal",
+                key="delayed-alias-key",
+                gen=1,
+                status="active",
+                aliases=["rec-delayed-report"],
+                body_text="RESURRECTED-ALIAS-OF-DELAYED",
             )
             # Unrelated valid record -> must pass cleanly
             _, b_valid = _add_record(
@@ -564,11 +785,12 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 body_text="Prefers pour-over coffee in the morning.",
             )
 
-            opened_paths: list[str] = []
+            opened_leaf_names: list[str] = []
             real_open = os.open
 
             def spy_open(path: str, flags: int, *args, **kwargs):
-                opened_paths.append(os.path.realpath(path))
+                if not (flags & os.O_DIRECTORY):
+                    opened_leaf_names.append(os.path.basename(str(path)))
                 return real_open(path, flags, *args, **kwargs)
 
             with patch.object(gate.os, "open", side_effect=spy_open):
@@ -579,18 +801,24 @@ class BotMemoryReadGateTests(unittest.TestCase):
             self.assertEqual(code, 0, payload)
             self.assertEqual([r["id"] for r in payload["approved"]], ["rec-valid-01"])
             self.assertEqual(payload["rejected_counts"].get("revoked_direct"), 1)
-            self.assertEqual(payload["rejected_counts"].get("revoked_alias"), 1)
+            self.assertEqual(payload["rejected_counts"].get("revoked_alias"), 3)
             self.assertEqual(payload["rejected_counts"].get("revoked_lineage"), 1)
 
-            for revoked_body in (b_backup, b_alias, b_lineage):
-                self.assertNotIn(os.path.realpath(revoked_body), opened_paths)
-            self.assertIn(os.path.realpath(b_valid), opened_paths)
+            for revoked_body in (b_backup, b_alias, b_alias_chain, b_lineage, b_alias_of_delayed):
+                self.assertNotIn(revoked_body.name, opened_leaf_names)
+            self.assertIn(b_valid.name, opened_leaf_names)
 
             serialized = json.dumps(payload)
-            for forbidden in ("RESURRECTED-OLD-BACKUP", "RESURRECTED-ALIAS-SUMMARY", "RESURRECTED-DELAYED-REPORT"):
+            for forbidden in (
+                "RESURRECTED-OLD-BACKUP",
+                "RESURRECTED-ALIAS-SUMMARY",
+                "RESURRECTED-CHAINED-ALIAS-SUMMARY",
+                "RESURRECTED-DELAYED-REPORT",
+                "RESURRECTED-ALIAS-OF-DELAYED",
+            ):
                 self.assertNotIn(forbidden, serialized)
 
-            # Post-publish blocks output leaking forbidden_token or revoked alias, passes clean output
+            # Post-publish blocks output leaking forbidden_token, passes clean output
             snap_path = base / "snap.json"
             snap_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -635,24 +863,18 @@ class BotMemoryReadGateTests(unittest.TestCase):
             out_path.write_text("Approved content [cite:rec-p-01].\n", encoding="utf-8")
 
             cases: list[tuple[str, Path, Path, str]] = []
-
-            # 5a: missing revocations.json
             cases.append(("missing_rev", base / "no-rev.json", good_head, "ledger_missing"))
-            # 5a2: missing ledger-head.json
             cases.append(("missing_head", good_rev, base / "no-head.json", "ledger_head_missing"))
 
-            # 5b: corrupted JSON
             corrupt_rev = base / "corrupt-rev.json"
             corrupt_rev.write_text("{not valid json", encoding="utf-8")
             cases.append(("corrupted_json", corrupt_rev, good_head, "ledger_corrupted_json"))
 
-            # 5c: stale epoch (epoch < head.min_epoch)
             stale_dir = base / "stale"
             stale_dir.mkdir()
             stale_rev, stale_head = _write_ledger(stale_dir, epoch=4, min_epoch=10, entries=[])
             cases.append(("stale_epoch", stale_rev, stale_head, "ledger_stale_epoch"))
 
-            # 5d: syntactically valid JSON, tampered bytes -> SHA-256 mismatch against head
             tamper_dir = base / "tamper"
             tamper_dir.mkdir()
             t_rev, t_head = _write_ledger(
@@ -661,7 +883,6 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 min_epoch=10,
                 entries=[{"id": "rec-p-01", "revoked_max_gen": 1}],
             )
-            # Attacker strips entries while keeping epoch=10 and valid JSON syntax
             t_rev.write_text(json.dumps({"epoch": 10, "entries": []}, indent=2) + "\n", encoding="utf-8")
             cases.append(("tampered_sha256", t_rev, t_head, "ledger_sha256_mismatch"))
 
@@ -671,9 +892,9 @@ class BotMemoryReadGateTests(unittest.TestCase):
                     real_open = os.open
 
                     def spy_open(path: str, flags: int, *args, **kwargs):
-                        rp = os.path.realpath(path)
-                        if rp in (os.path.realpath(meta_p), os.path.realpath(body_p)):
-                            opened_store_files.append(rp)
+                        bn = os.path.basename(str(path))
+                        if bn in (meta_p.name, body_p.name):
+                            opened_store_files.append(bn)
                         return real_open(path, flags, *args, **kwargs)
 
                     with patch.object(gate.os, "open", side_effect=spy_open):
@@ -690,17 +911,16 @@ class BotMemoryReadGateTests(unittest.TestCase):
                     self.assertEqual(post_c, 1, post_p)
                     self.assertFalse(post_p["publish_allowed"])
                     self.assertIn(expected_err, post_line)
-                    # Store metadata and body must NEVER be opened when ledger fails
                     self.assertEqual(opened_store_files, [])
 
-    # 6. TOCTOU post-read revocation/update race & unapproved citation outside snapshot
-    def test_06_toctou_race_and_unapproved_citation_blocked_at_post_publish(self):
+    # 6. TOCTOU race (pre->post + mid-post-publish final re-check) & unapproved citations (full charset)
+    def test_06_toctou_race_and_unapproved_citation_full_charset_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             store = base / "store"
             _add_record(
                 store,
-                rec_id="rec-p-01",
+                rec_id="rec:policy/1",
                 scope="personal",
                 key="policy",
                 gen=1,
@@ -718,59 +938,64 @@ class BotMemoryReadGateTests(unittest.TestCase):
             )
             rev_path, head_path = _write_ledger(base, epoch=1, min_epoch=1, entries=[])
 
-            # Pre-read passes for rec-p-01 only (via query)
             pre_c, pre_p, _ = gate.run_pre_read(
                 store, "personal", "u1", rev_path, head_path, query="Policy", now_utc=FIXED_NOW
             )
             self.assertEqual(pre_c, 0)
-            self.assertEqual([r["id"] for r in pre_p["approved"]], ["rec-p-01"])
+            self.assertEqual([r["id"] for r in pre_p["approved"]], ["rec:policy/1"])
             snap_path = base / "snap.json"
             snap_path.write_text(json.dumps(pre_p), encoding="utf-8")
 
             out_path = base / "out.txt"
-            out_path.write_text("Based on [cite:rec-p-01]: Policy version 1.\n", encoding="utf-8")
+            out_path.write_text("Based on [cite:rec:policy/1]: Policy version 1.\n", encoding="utf-8")
 
-            # 6a: Output citing an ID outside the approved snapshot (both real record rec-p-02 and unlisted phantom)
-            unapproved_out_1 = base / "unapproved1.txt"
-            unapproved_out_1.write_text("Based on [cite:rec-p-01] and rec-p-02.\n", encoding="utf-8")
-            c_u1, p_u1, _ = gate.run_post_publish(
-                store, "personal", "u1", rev_path, head_path, unapproved_out_1, snap_path, now_utc=FIXED_NOW
+            # Clean pass with colon/slash metadata ID in snapshot
+            c_ok, p_ok, _ = gate.run_post_publish(
+                store, "personal", "u1", rev_path, head_path, out_path, snap_path, now_utc=FIXED_NOW
             )
-            self.assertEqual(c_u1, 1)
-            self.assertTrue(any("unapproved_id_cited" in e for e in p_u1["errors"]), p_u1["errors"])
+            self.assertEqual(c_ok, 0, p_ok)
 
-            unapproved_out_2 = base / "unapproved2.txt"
-            unapproved_out_2.write_text("Based on [cite:rec-phantom-99].\n", encoding="utf-8")
-            c_u2, p_u2, _ = gate.run_post_publish(
-                store, "personal", "u1", rev_path, head_path, unapproved_out_2, snap_path, now_utc=FIXED_NOW
-            )
-            self.assertEqual(c_u2, 1)
-            self.assertTrue(any("unapproved_citation_id" in e for e in p_u2["errors"]), p_u2["errors"])
+            # 6a: Unapproved citations including special charset and Unicode IDs
+            for label, text, expected_tag in (
+                ("store_unlisted_id", "Based on [cite:rec:policy/1] and rec-p-02.\n", "unapproved_id_cited"),
+                ("ascii_phantom", "Based on [cite:rec-phantom-99].\n", "unapproved_citation_id"),
+                ("slash_colon_phantom", "Based on [cite:rec/secret:99].\n", "unapproved_citation_id"),
+                ("unicode_phantom", "Based on [id:한글-미등록@2].\n", "unapproved_citation_id"),
+            ):
+                with self.subTest(case=label):
+                    u_out = base / f"{label}.txt"
+                    u_out.write_text(text, encoding="utf-8")
+                    c_u, p_u, _ = gate.run_post_publish(
+                        store, "personal", "u1", rev_path, head_path, u_out, snap_path, now_utc=FIXED_NOW
+                    )
+                    self.assertEqual(c_u, 1)
+                    self.assertFalse(p_u["publish_allowed"])
+                    self.assertTrue(any(expected_tag in e for e in p_u["errors"]), p_u["errors"])
 
             # 6b: TOCTOU — body mutates after pre-read
-            (store / "bodies" / "rec-p-01.md").write_text("Policy version 1 MUTATED.", encoding="utf-8")
+            body_file = store / "bodies" / "rec_policy_1.md"
+            body_file.write_text("Policy version 1 MUTATED.", encoding="utf-8")
             c_mut, p_mut, _ = gate.run_post_publish(
                 store, "personal", "u1", rev_path, head_path, out_path, snap_path, now_utc=FIXED_NOW
             )
             self.assertEqual(c_mut, 1)
             self.assertTrue(any("toctou_body_changed" in e for e in p_mut["errors"]), p_mut["errors"])
-            # Restore original body
-            (store / "bodies" / "rec-p-01.md").write_text("Policy version 1.", encoding="utf-8")
+            body_file.write_text("Policy version 1.", encoding="utf-8")
 
-            # 6c: TOCTOU — record superseded by newer revision after pre-read
+            # 6c: TOCTOU — record superseded after pre-read
             _add_record(
                 store,
-                rec_id="rec-p-01",
+                rec_id="rec:policy/1",
                 scope="personal",
                 key="policy",
                 gen=1,
                 status="superseded",
-                superseded_by="rec-p-01-v2",
+                superseded_by="rec:policy/2",
                 body_text="Policy version 1.",
             )
             _add_record(
                 store,
-                rec_id="rec-p-01-v2",
+                rec_id="rec:policy/2",
                 scope="personal",
                 key="policy",
                 gen=2,
@@ -784,9 +1009,36 @@ class BotMemoryReadGateTests(unittest.TestCase):
             self.assertFalse(p_sup["publish_allowed"])
             self.assertTrue(any("toctou_status_superseded" in e for e in p_sup["errors"]), p_sup["errors"])
 
-            # Restore rec-p-01 as active (remove v2) before testing ledger revocation race
-            (store / "records" / "rec-p-01-v2.meta.json").unlink()
-            (store / "bodies" / "rec-p-01-v2.md").unlink()
+            (store / "records" / "rec_policy_2.meta.json").unlink()
+            (store / "bodies" / "rec_policy_2.md").unlink()
+            _add_record(
+                store,
+                rec_id="rec:policy/1",
+                scope="personal",
+                key="policy",
+                gen=1,
+                status="active",
+                body_text="Policy version 1.",
+            )
+
+            # 6d: TOCTOU — ledger updated after pre-read to revoke rec:policy/1
+            _write_ledger(
+                base,
+                epoch=2,
+                min_epoch=2,
+                entries=[{"id": "rec:policy/1", "revoked_max_gen": 1}],
+            )
+            c_rev, p_rev, _ = gate.run_post_publish(
+                store, "personal", "u1", rev_path, head_path, out_path, snap_path, now_utc=FIXED_NOW
+            )
+            self.assertEqual(c_rev, 1)
+            self.assertFalse(p_rev["publish_allowed"])
+            self.assertTrue(any("toctou_revoked_direct" in e for e in p_rev["errors"]), p_rev["errors"])
+
+    def test_06b_post_publish_final_second_ledger_check_blocks_mid_check_revocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = base / "store"
             _add_record(
                 store,
                 rec_id="rec-p-01",
@@ -796,23 +1048,65 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 status="active",
                 body_text="Policy version 1.",
             )
+            rev_path, head_path = _write_ledger(base, epoch=1, min_epoch=1, entries=[])
 
-            # 6d: TOCTOU — ledger updated after pre-read to revoke rec-p-01
-            _write_ledger(
-                base,
-                epoch=2,
-                min_epoch=2,
-                entries=[{"id": "rec-p-01", "revoked_max_gen": 1}],
+            pre_c, pre_p, _ = gate.run_pre_read(
+                store, "personal", "u1", rev_path, head_path, now_utc=FIXED_NOW
             )
-            c_rev, p_rev, _ = gate.run_post_publish(
-                store, "personal", "u1", rev_path, head_path, out_path, snap_path, now_utc=FIXED_NOW
-            )
-            self.assertEqual(c_rev, 1)
-            self.assertFalse(p_rev["publish_allowed"])
-            self.assertTrue(any("toctou_revoked_direct" in e for e in p_rev["errors"]), p_rev["errors"])
+            self.assertEqual(pre_c, 0)
+            snap_path = base / "snap.json"
+            snap_path.write_text(json.dumps(pre_p), encoding="utf-8")
+            out_path = base / "out.txt"
+            out_path.write_text("Approved [cite:rec-p-01]: Policy version 1.\n", encoding="utf-8")
 
-    # 7. Fixture immutability (bytes + mtime_ns) on PASS and FAIL + AST read-only audit
-    def test_07_fixture_immutability_and_zero_write_code_in_gate(self):
+            # Case 1: Ledger & head updated mid-post-publish (right when output_path is read)
+            real_read = gate._read_regular_file_bytes_nofollow
+            mutated = {"done": False}
+
+            def mutate_mid_check(path: Path) -> bytes:
+                data = real_read(path)
+                if path == out_path and not mutated["done"]:
+                    mutated["done"] = True
+                    _write_ledger(
+                        base,
+                        epoch=2,
+                        min_epoch=2,
+                        entries=[{"id": "rec-p-01", "revoked_max_gen": 1}],
+                    )
+                return data
+
+            with patch.object(gate, "_read_regular_file_bytes_nofollow", side_effect=mutate_mid_check):
+                c_mid, p_mid, _ = gate.run_post_publish(
+                    store, "personal", "u1", rev_path, head_path, out_path, snap_path, now_utc=FIXED_NOW
+                )
+            self.assertEqual(c_mid, 1)
+            self.assertFalse(p_mid["publish_allowed"])
+            self.assertTrue(
+                any("toctou_ledger_changed_during_post_publish" in e for e in p_mid["errors"]),
+                p_mid["errors"],
+            )
+
+            # Case 2: Ledger corrupted mid-post-publish -> final check fails closed
+            _write_ledger(base, epoch=1, min_epoch=1, entries=[])
+            corrupted = {"done": False}
+
+            def corrupt_mid_check(path: Path) -> bytes:
+                data = real_read(path)
+                if path == out_path and not corrupted["done"]:
+                    corrupted["done"] = True
+                    rev_path.write_text("{corrupt", encoding="utf-8")
+                return data
+
+            with patch.object(gate, "_read_regular_file_bytes_nofollow", side_effect=corrupt_mid_check):
+                c_cor, p_cor, _ = gate.run_post_publish(
+                    store, "personal", "u1", rev_path, head_path, out_path, snap_path, now_utc=FIXED_NOW
+                )
+            self.assertEqual(c_cor, 1)
+            self.assertFalse(p_cor["publish_allowed"])
+            self.assertTrue(any("ledger_corrupted_json" in e for e in p_cor["errors"]), p_cor["errors"])
+
+    # 7. Fixture immutability (bytes + mtime_ns) on PASS and FAIL + AST read-only audit + CLI rejects --now
+    def test_07_fixture_immutability_zero_write_code_and_cli_rejects_now(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             store = base / "store"
@@ -835,10 +1129,8 @@ class BotMemoryReadGateTests(unittest.TestCase):
             out_path = base / "out.txt"
             out_path.write_text("Immutable fact [cite:rec-p-01].\n", encoding="utf-8")
 
-            # Snapshot entire fixture directory before PASS and FAIL runs
             before = _snapshot_tree(base)
 
-            # PASS runs
             c1, _, _ = gate.run_pre_read(store, "personal", "u1", rev_path, head_path, now_utc=FIXED_NOW)
             c2, _, _ = gate.run_post_publish(
                 store, "personal", "u1", rev_path, head_path, out_path, snap_path, now_utc=FIXED_NOW
@@ -846,13 +1138,38 @@ class BotMemoryReadGateTests(unittest.TestCase):
             self.assertEqual((c1, c2), (0, 0))
             self.assertEqual(_snapshot_tree(base), before)
 
-            # FAIL runs (missing ledger)
             c3, _, _ = gate.run_pre_read(store, "personal", "u1", base / "missing.json", head_path, now_utc=FIXED_NOW)
             c4, _, _ = gate.run_post_publish(
                 store, "personal", "u1", base / "missing.json", head_path, out_path, snap_path, now_utc=FIXED_NOW
             )
             self.assertEqual((c3, c4), (1, 1))
             self.assertEqual(_snapshot_tree(base), before)
+
+            # CLI must reject --now (callers cannot spoof expiry clock)
+            proc_now = subprocess.run(
+                [
+                    sys.executable,
+                    str(GATE_SCRIPT),
+                    "--pre-read",
+                    "--root",
+                    str(store),
+                    "--scope",
+                    "personal",
+                    "--actor",
+                    "u1",
+                    "--revocations",
+                    str(rev_path),
+                    "--ledger-head",
+                    str(head_path),
+                    "--now",
+                    "2020-01-01T00:00:00Z",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_now.returncode, 2)
+            self.assertIn("unrecognized arguments: --now", proc_now.stderr)
 
         # Static AST audit: zero write/modify/delete calls or forbidden modules in memory_read_gate.py
         source = GATE_SCRIPT.read_text(encoding="utf-8")
@@ -937,6 +1254,7 @@ class BotMemoryReadGateTests(unittest.TestCase):
                 status="active",
                 body_text="UTC only.",
                 allowed_actors=["owner"],
+                allowed_recipients=["guest"],
             )
             rev_path, head_path = _write_ledger(base, epoch=1, min_epoch=1, entries=[])
 
@@ -952,6 +1270,8 @@ class BotMemoryReadGateTests(unittest.TestCase):
                     "personal",
                     "--actor",
                     "owner",
+                    "--recipient",
+                    "guest",
                     "--revocations",
                     str(rev_path),
                     "--ledger-head",
@@ -983,6 +1303,8 @@ class BotMemoryReadGateTests(unittest.TestCase):
                     "personal",
                     "--actor",
                     "owner",
+                    "--recipient",
+                    "guest",
                     "--revocations",
                     str(rev_path),
                     "--ledger-head",
