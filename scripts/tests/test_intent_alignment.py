@@ -606,6 +606,11 @@ class HandoffB1Tests(unittest.TestCase):
             self.assertEqual(code_child, 0, lines_child)
             self.assertIn(str(child_doc.resolve()), lines_child[0])
 
+            # B2 raw component rules must not change B1's project-relative resolution.
+            for rel in ("docs/../decisions.json", r"docs\..\decisions.json"):
+                doc, err = guard._resolve_doc_within_project_root(rel, child, None)
+                self.assertEqual((doc, err), (child_doc.resolve(), None))
+
             # 3) Expecting parent version fails because child doc is pinned (never falls back to parent)
             manifest.write_text(
                 json.dumps(
@@ -756,11 +761,97 @@ class ProtectedPathsB2Tests(unittest.TestCase):
                 lines_list,
             )
 
+    def test_apply_set_mismatches_fail_before_hashing_even_for_unchanged_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig, work, manifest, data = self._setup_workspace(root)
+            for tree in (orig, work):
+                (tree / "extra.txt").write_text("unchanged", encoding="utf-8")
+            apply_json = root / "apply.json"
+            with patch.object(guard, "sha256_regular_file") as hashed:
+                for declared_only in (False, True):
+                    paths = ["./B.txt", "extra.txt"]
+                    reason = "missing from apply_targets"
+                    if declared_only:
+                        data["apply_targets"]["extra.txt"] = _sha256(orig / "extra.txt")
+                        manifest.write_text(json.dumps(data), encoding="utf-8")
+                        paths = ["./B.txt"]
+                        reason = "missing from apply list"
+                    apply_json.write_text(json.dumps({"apply_paths": paths}), encoding="utf-8")
+                    for args in ({"apply_paths": paths}, {"apply_list_path": apply_json}):
+                        with self.subTest(declared_only=declared_only, args=args):
+                            code, lines = guard.run_check_protected(manifest, work, orig, **args)
+                            self.assertEqual(code, 1, lines)
+                            self.assertIn("extra.txt", lines[0])
+                            self.assertIn(reason, lines[0])
+                            hashed.assert_not_called()
+
+    def test_case_aliases_follow_file_identity_on_the_current_volume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig, work, manifest, data = self._setup_workspace(Path(tmp))
+            for tree in (orig, work):
+                (tree / "SKILL.md").write_text("same bytes", encoding="utf-8")
+                if not (tree / "skill.md").exists():
+                    (tree / "skill.md").write_text("same bytes", encoding="utf-8")
+            alias = (orig / "SKILL.md").samefile(orig / "skill.md")
+            data["protected_paths"]["SKILL.md"] = _sha256(orig / "SKILL.md")
+            data["apply_targets"] = {"skill.md": _sha256(orig / "skill.md")}
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["skill.md"])
+            self.assertEqual(code, 1 if alias else 0, lines)
+            if alias:
+                self.assertIn("unapproved protected path", lines[0])
+
+            data["approved_changes"] = [{"path": "./skill.md", "action": "modify"}]
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            (work / "skill.md").write_text("edited", encoding="utf-8")
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["SKILL.md"])
+            self.assertEqual(code, 0 if alias else 1, lines)
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["skill.md", "SKILL.md"])
+            self.assertEqual(code, 1, lines)
+            self.assertIn("duplicate equivalent path" if alias else "unapproved protected path", lines[0])
+
+    def test_reject_parent_traversal_and_intermediate_links_before_normalization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig, work, manifest, data = self._setup_workspace(Path(tmp))
+            (work / "link").symlink_to(work / "nested")
+            (orig / "other").symlink_to(orig / "nested")
+            with patch.object(guard, "sha256_regular_file") as hashed:
+                for path in ("nested/../B.txt", "link/../B.txt", "missing/../B.txt"):
+                    code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=[path])
+                    self.assertEqual(code, 1, lines)
+                    self.assertIn("unsafe relative path", lines[0])
+                for path in ("link/./P.txt", "other//P.txt", "nested/../B.txt"):
+                    data["approved_changes"] = [{"path": path, "action": "modify"}]
+                    manifest.write_text(json.dumps(data), encoding="utf-8")
+                    code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
+                    self.assertEqual(code, 1, lines)
+                    self.assertIn("unsafe relative path" if ".." in path else "symlink", lines[0])
+                hashed.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "backslash is a POSIX filename character")
+    def test_literal_backslash_does_not_alias_a_slash_or_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig, work, manifest, data = self._setup_workspace(Path(tmp))
+            paths = [r"nested\P.txt", r"sub\..\A.txt"]
+            for name in paths:
+                (work / name).write_text("new", encoding="utf-8")
+            data["apply_targets"] = dict.fromkeys(paths)
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=paths)
+            self.assertEqual(code, 0, lines)
+            self.assertIn(r"nested\P.txt", lines[0])
+            data["protected_paths"][paths[0]] = _sha256(work / paths[0])
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=paths)
+            self.assertEqual(code, 1, lines)
+            self.assertIn(r"nested\P.txt: unapproved protected path", lines[0])
+
     def test_canonical_path_keys_block_equivalent_unapproved_protected_paths_and_duplicates(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # 1) Unapproved protected file via ./A.txt and sub/../A.txt in apply_targets (unchanged bytes) fails
-            for alias in ("./A.txt", "sub/../A.txt", "sub\\..\\A.txt"):
+            # 1) Equivalent protected paths in apply_targets fail even when bytes are unchanged.
+            for alias in ("./A.txt", ".//./A.txt"):
                 orig, work, manifest, data = self._setup_workspace(root / f"target_{abs(hash(alias))}")
                 data["apply_targets"][alias] = _sha256(orig / "A.txt")
                 manifest.write_text(json.dumps(data), encoding="utf-8")
@@ -771,8 +862,8 @@ class ProtectedPathsB2Tests(unittest.TestCase):
                     lines,
                 )
 
-            # 2) Unapproved protected file via ./A.txt and sub/../A.txt in actual apply list (unchanged bytes) fails
-            for alias in ("./A.txt", "sub/../A.txt"):
+            # 2) The same holds for equivalent paths in the actual apply list.
+            for alias in ("./A.txt", ".//./A.txt"):
                 orig, work, manifest, _ = self._setup_workspace(root / f"list_{abs(hash(alias))}")
                 code, lines = guard.run_check_protected(
                     manifest, work, orig, apply_paths=["B.txt", alias]
@@ -795,7 +886,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
 
             orig_dup2, work_dup2, manifest_dup2, _ = self._setup_workspace(root / "dup_apply")
             code_dup2, lines_dup2 = guard.run_check_protected(
-                manifest_dup2, work_dup2, orig_dup2, apply_paths=["B.txt", "sub/../B.txt"]
+                manifest_dup2, work_dup2, orig_dup2, apply_paths=["B.txt", "./B.txt"]
             )
             self.assertEqual(code_dup2, 1)
             self.assertIn("duplicate equivalent path", lines_dup2[0])
@@ -948,7 +1039,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             # 5) Approved protected A + general B matching across apply_targets and apply list (canonical keys) pass with immutability
             orig2, work2, manifest2, data2 = self._setup_workspace(root / "case_ok")
             data2["approved_changes"] = [{"path": "./A.txt", "action": "modify", "reason": "user approved"}]
-            data2["apply_targets"]["sub/../A.txt"] = _sha256(orig2 / "A.txt")
+            data2["apply_targets"][".//A.txt"] = _sha256(orig2 / "A.txt")
             manifest2.write_text(json.dumps(data2), encoding="utf-8")
             (work2 / "A.txt").write_text("approved A v2\n", encoding="utf-8")
             (work2 / "B.txt").write_text("editable B v2\n", encoding="utf-8")

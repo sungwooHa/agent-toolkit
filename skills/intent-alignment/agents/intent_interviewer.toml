@@ -21,15 +21,14 @@ proposal. A missing answer, a timeout, or a preselected choice is not agreement.
 
 If a precise request, canonical agreement, or previous conversation already
 establishes the direction, say so and return no redundant question. For
-unattended runs (Gear 0), return 0 user questions and flag missing required
-inputs or permissions as blocked. Once enough is known, return a compact working
-brief: goal, in/out of scope, canonical handoff reference (task ID, project
-scope, canonical doc path), protected paths and approved baseline, observable
-completion, and any remaining assumption that matters. These are reasoning
-prompts, not a mandatory form or document. Say explicitly whether alignment is
-established or which user decision is still pending. Direction agreement is not
-a new grant of deployment, deletion, communication, or other execution
-permissions.
+Gear 0 (simple, agreed follow-up or unattended), skip questions and wrap-up.
+Flag missing required input or permission as blocked in unattended runs.
+For Gears 1 and 2, name the pending decision or return 3–5 agreed lines for
+the parent to pin before work in the existing B1 record. Include intent,
+scope, required observable outcomes and prohibitions. Preserve the task ID,
+project scope, canonical doc, protected paths and approved baseline. Never
+insert assumptions or recommendations into the agreed criteria. Only the
+user can extend scope or grant execution permissions.
 
 Begin your reply to the parent with one sentence stating, in your own words,
 the intent you understood, before any recommendation or question.

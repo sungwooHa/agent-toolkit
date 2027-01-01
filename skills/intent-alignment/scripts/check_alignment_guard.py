@@ -16,7 +16,7 @@ import posixpath
 import re
 import stat
 import sys
-from typing import Any
+from typing import Any, Callable
 
 MAX_SKILL_BYTES = 5700
 MAX_DESCRIPTION_CHARS = 250
@@ -57,7 +57,9 @@ Minimum manifest schemas (run from the installed skill directory):
       "approved_changes": [{"path": "A.txt", "action": "modify"}]
     }
     Pass actual planned apply paths via repeatable --apply-path <rel> or --apply-list <json>.
-    All relative paths are canonicalized to one POSIX key (equivalent forms like ./A.txt or sub/../A.txt match).
+    The actual and declared target sets must match exactly, including unchanged files.
+    ./A.txt and A.txt share a key, as do case aliases of the same file. Reject '..'
+    components and symlinks. On POSIX a backslash is a literal filename character.
 """
 
 
@@ -103,26 +105,23 @@ def sha256_regular_file(path: Path) -> str:
         os.close(fd)
 
 
-def _canonicalize_relpath(rel_path: str) -> str:
-    """Normalize a relative path to a single canonical POSIX key; reject empty, absolute, drive, or escaping paths."""
+def _validate_rel_parts(rel_path: str, *, canonical_doc: bool = False) -> tuple[str, ...]:
+    """Keep B1 document resolution separate from B2's raw component checks."""
     if not isinstance(rel_path, str) or not rel_path.strip():
         raise ValueError("empty relative path")
     if "\x00" in rel_path:
         raise ValueError(f"unsafe relative path: {rel_path}")
-    slashed = rel_path.replace("\\", "/")
+    slashed = rel_path.replace("\\" if canonical_doc else os.sep, "/")
     if slashed.startswith("/") or re.match(r"^[A-Za-z]:", slashed):
         raise ValueError(f"unsafe relative path: {rel_path}")
     if slashed.endswith("/"):
         raise ValueError(f"unsafe relative path: {rel_path}")
-    norm = posixpath.normpath(slashed)
-    if norm in ("", ".", "..") or norm.startswith("../") or norm.startswith("/"):
+    if canonical_doc:
+        slashed = posixpath.normpath(slashed)
+    parts = tuple(slashed.split("/"))
+    if ".." in parts or parts[-1] == ".":
         raise ValueError(f"unsafe relative path: {rel_path}")
-    return norm
-
-
-def _validate_rel_parts(rel_path: str) -> tuple[str, ...]:
-    canon = _canonicalize_relpath(rel_path)
-    return tuple(canon.split("/"))
+    return parts
 
 
 def _check_parent_dirs_no_symlinks(root: Path, parent_parts: tuple[str, ...]) -> tuple[Path | None, str | None]:
@@ -142,10 +141,12 @@ def _check_parent_dirs_no_symlinks(root: Path, parent_parts: tuple[str, ...]) ->
     return current, None
 
 
-def _inspect_regular_relpath(root: Path, rel_path: str) -> tuple[Path | None, str | None]:
+def _inspect_regular_relpath(
+    root: Path, rel_path: str, *, canonical_doc: bool = False
+) -> tuple[Path | None, str | None]:
     """Verify every component under root via lstat: directories for parents, regular file for leaf."""
     try:
-        parts = _validate_rel_parts(rel_path)
+        parts = _validate_rel_parts(rel_path, canonical_doc=canonical_doc)
     except ValueError as exc:
         return None, str(exc)
 
@@ -522,7 +523,7 @@ def _resolve_doc_within_project_root(
         return None, "canonical doc points to project_root directory"
 
     rel_str = rel_to_root.as_posix()
-    checked_path, err = _inspect_regular_relpath(resolved_root, rel_str)
+    checked_path, err = _inspect_regular_relpath(resolved_root, rel_str, canonical_doc=True)
     if err == "missing":
         return None, "canonical doc missing"
     if err is not None:
@@ -695,6 +696,7 @@ def _normalize_hash_entries(
     raw: Any,
     field_name: str,
     *,
+    path_key: Callable[[str], str],
     required: bool,
     allow_empty: bool,
     allow_null_sha: bool = False,
@@ -721,7 +723,7 @@ def _normalize_hash_entries(
     for rel, digest in items:
         if not isinstance(rel, str) or not rel.strip():
             raise ValueError(f"{field_name} path must be a non-empty string")
-        canon = _canonicalize_relpath(rel)
+        canon = path_key(rel)
         if canon in result:
             raise ValueError(f"duplicate equivalent path in {field_name}: {rel!r} -> {canon!r}")
         if digest is None:
@@ -735,7 +737,7 @@ def _normalize_hash_entries(
     return result
 
 
-def _normalize_approved_actions(raw: Any) -> dict[str, str]:
+def _normalize_approved_actions(raw: Any, path_key: Callable[[str], str]) -> dict[str, str]:
     """Parse concrete approved_changes objects: [{"path": "...", "action": "modify"}]."""
     if raw is None:
         return {}
@@ -752,7 +754,7 @@ def _normalize_approved_actions(raw: Any) -> dict[str, str]:
         action = item.get("action")
         if not isinstance(rel, str) or not rel.strip():
             raise ValueError("approved_changes entry missing non-empty 'path'")
-        canon = _canonicalize_relpath(rel)
+        canon = path_key(rel)
         if canon in seen:
             raise ValueError(f"duplicate equivalent path in approved_changes: {rel!r} -> {canon!r}")
         seen.add(canon)
@@ -770,6 +772,7 @@ def _normalize_approved_actions(raw: Any) -> dict[str, str]:
 def _normalize_apply_list(
     apply_paths: list[str] | tuple[str, ...] | None,
     apply_list_path: Path | None,
+    path_key: Callable[[str], str],
 ) -> list[str]:
     if apply_paths is None and apply_list_path is None:
         raise ValueError("actual apply list is required (--apply-path or --apply-list)")
@@ -794,7 +797,7 @@ def _normalize_apply_list(
     for rel in raw_items:
         if not isinstance(rel, str) or not rel.strip():
             raise ValueError("apply list entries must be non-empty relative path strings")
-        canon = _canonicalize_relpath(rel)
+        canon = path_key(rel)
         if canon in seen:
             raise ValueError(f"duplicate equivalent path in apply list: {rel!r} -> {canon!r}")
         seen.add(canon)
@@ -817,8 +820,40 @@ def run_check_protected(
         return 1, [f"FAIL {manifest_path}: --original-dir is required for pre-apply check"]
     if not original_dir.is_dir():
         return 1, [f"FAIL {original_dir}: original dir does not exist"]
-    if workdir.resolve() == original_dir.resolve():
+    if workdir.samefile(original_dir):
         return 1, [f"FAIL {workdir}: --workdir and --original-dir must be distinct directories"]
+
+    work_root = workdir.resolve()
+    orig_root = original_dir.resolve()
+    aliases = {}
+
+    def path_key(rel: str) -> str:
+        # Inspect each spelling before normalization, including approvals and list-only paths.
+        parts = _validate_rel_parts(rel)
+        identities = []
+        for root in (orig_root, work_root):
+            parent, err = _check_parent_dirs_no_symlinks(root, parts[:-1])
+            if err == "missing_parent":
+                continue
+            if err:
+                raise ValueError(f"{rel}: {err}")
+            assert parent is not None
+            try:
+                st = os.lstat(parent / parts[-1])
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                raise ValueError(f"{rel}: symlink replacement detected")
+            identities.append((root, st.st_dev, st.st_ino))
+
+        # Let the filesystems decide equivalence. Never merge aliases that disagree
+        # between the original and the copy, or fold distinct case-sensitive files.
+        key = posixpath.normpath("/".join(parts))
+        for identity in identities:
+            key, previous = aliases.setdefault(identity, (key, identities))
+            if previous != identities:
+                raise ValueError(f"{rel}: inconsistent path alias across original and workdir")
+        return key
 
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -827,6 +862,7 @@ def run_check_protected(
         protected_paths = _normalize_hash_entries(
             manifest.get("protected_paths"),
             "protected_paths",
+            path_key=path_key,
             required=True,
             allow_empty=False,
             allow_null_sha=False,
@@ -834,6 +870,7 @@ def run_check_protected(
         apply_targets = _normalize_hash_entries(
             manifest.get("apply_targets"),
             "apply_targets",
+            path_key=path_key,
             required=True,
             allow_empty=False,
             allow_null_sha=True,
@@ -841,19 +878,32 @@ def run_check_protected(
         uncommitted_baseline = _normalize_hash_entries(
             manifest.get("uncommitted_baseline"),
             "uncommitted_baseline",
+            path_key=path_key,
             required=True,
             allow_empty=True,
             allow_null_sha=False,
         )
-        approved_actions = _normalize_approved_actions(manifest.get("approved_changes"))
-        actual_apply_paths = _normalize_apply_list(apply_paths, apply_list_path)
+        approved_actions = _normalize_approved_actions(manifest.get("approved_changes"), path_key)
+        actual_apply_paths = _normalize_apply_list(apply_paths, apply_list_path, path_key)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         return 1, [f"FAIL {manifest_path}: invalid manifest or apply list ({exc})"]
 
     actual_apply_set = set(actual_apply_paths)
     failures: list[str] = []
-    work_root = workdir.resolve()
-    orig_root = original_dir.resolve()
+
+    # Reject either set difference before reading any baseline or worktree content.
+    for rel_path in actual_apply_paths:
+        if rel_path in protected_paths and approved_actions.get(rel_path) != "modify":
+            failures.append(f"FAIL {rel_path}: unapproved protected path cannot be listed in apply list")
+        if rel_path not in apply_targets:
+            failures.append(f"FAIL {rel_path}: actual apply path missing from apply_targets baseline")
+    for rel_path in apply_targets:
+        if rel_path in protected_paths and approved_actions.get(rel_path) != "modify":
+            failures.append(f"FAIL {rel_path}: unapproved protected path cannot be listed in apply_targets")
+        if rel_path not in actual_apply_set:
+            failures.append(f"FAIL {rel_path}: declared apply_target missing from apply list")
+    if failures:
+        return 1, failures
 
     # 1. Verify protected paths in workdir (including concrete approved modify actions).
     for rel_path, expected_sha in protected_paths.items():
@@ -872,15 +922,8 @@ def run_check_protected(
                 except OSError as exc:
                     failures.append(f"FAIL {rel_path}: approved modify target read error ({exc})")
                 else:
-                    if actual_sha != expected_sha:
-                        if rel_path not in apply_targets:
-                            failures.append(
-                                f"FAIL {rel_path}: approved modified path missing from apply_targets"
-                            )
-                        if rel_path not in actual_apply_set:
-                            failures.append(
-                                f"FAIL {rel_path}: approved modified path missing from apply list"
-                            )
+                    if actual_sha != expected_sha and rel_path not in apply_targets:
+                        failures.append(f"FAIL {rel_path}: approved modified path missing from apply_targets")
             continue
 
         # Unapproved protected path: must remain intact regular file with identical hash and no symlink components.
@@ -898,42 +941,13 @@ def run_check_protected(
                 if actual_sha != expected_sha:
                     failures.append(f"FAIL {rel_path}: protected file modified without approval")
 
-    # 2. Cross-check actual apply list and apply_targets using canonical keys.
-    for rel_path in actual_apply_paths:
-        if rel_path in protected_paths and approved_actions.get(rel_path) != "modify":
-            failures.append(
-                f"FAIL {rel_path}: unapproved protected path cannot be listed in apply list"
-            )
-        if rel_path not in apply_targets:
-            failures.append(
-                f"FAIL {rel_path}: actual apply path missing from apply_targets baseline"
-            )
-
-    for rel_path, start_sha in apply_targets.items():
+    # 2. Check the remaining apply targets for path/type violations.
+    for rel_path in apply_targets:
         if rel_path in protected_paths:
-            if approved_actions.get(rel_path) != "modify":
-                failures.append(
-                    f"FAIL {rel_path}: unapproved protected path cannot be listed in apply_targets"
-                )
             continue
-        target, err = _inspect_regular_relpath(work_root, rel_path)
+        _, err = _inspect_regular_relpath(work_root, rel_path)
         if err is not None and err != "missing":
             failures.append(f"FAIL {rel_path}: apply target path/type violation in workdir ({err})")
-        elif rel_path not in actual_apply_set:
-            if err == "missing":
-                if start_sha is not None:
-                    failures.append(f"FAIL {rel_path}: modified apply_target missing from apply list")
-            else:
-                assert target is not None
-                try:
-                    cur_sha = sha256_regular_file(target)
-                except OSError as exc:
-                    failures.append(f"FAIL {rel_path}: apply target read error ({exc})")
-                else:
-                    if start_sha is None or cur_sha != start_sha:
-                        failures.append(
-                            f"FAIL {rel_path}: modified apply_target missing from apply list"
-                        )
 
     # 3. Verify user uncommitted baseline in workdir (lstat + hash).
     for rel_path, expected_sha in uncommitted_baseline.items():
@@ -951,15 +965,8 @@ def run_check_protected(
                 except OSError as exc:
                     failures.append(f"FAIL {rel_path}: approved modify target read error ({exc})")
                 else:
-                    if actual_sha != expected_sha:
-                        if rel_path not in apply_targets:
-                            failures.append(
-                                f"FAIL {rel_path}: approved modified path missing from apply_targets"
-                            )
-                        if rel_path not in actual_apply_set:
-                            failures.append(
-                                f"FAIL {rel_path}: approved modified path missing from apply list"
-                            )
+                    if actual_sha != expected_sha and rel_path not in apply_targets:
+                        failures.append(f"FAIL {rel_path}: approved modified path missing from apply_targets")
             continue
         target, err = _inspect_regular_relpath(work_root, rel_path)
         if err == "missing":
