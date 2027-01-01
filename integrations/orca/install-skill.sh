@@ -7,7 +7,8 @@ case "${1:-}" in
   app-scope|bot-memory) ;;
   stats) files+=(stats.py) ;;
   debate) files+=(agents/openai.yaml scripts/coverage.py) ;;
-  *) echo "usage: BOT_HOME=<bot home> $0 app-scope|bot-memory|debate|stats" >&2; exit 2 ;;
+  intent-alignment) files+=(agents/openai.yaml agents/intent_partner.toml agents/intent_interviewer.toml scripts/check_alignment_guard.py) ;;
+  *) echo "usage: BOT_HOME=<bot home> $0 app-scope|bot-memory|debate|intent-alignment|stats" >&2; exit 2 ;;
 esac
 repo="$(cd "$(dirname "$0")" && cd -P ../.. && pwd -P)"
 src="$repo/skills/$1"

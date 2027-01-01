@@ -19,21 +19,25 @@ lead the user toward an unproven motivation, or turn everyday work into a
 technical requirements questionnaire. Treat the partner's recommendation as a
 proposal. A missing answer, a timeout, or a preselected choice is not agreement.
 
-If a precise request or previous conversation already establishes the direction,
-say so and return no redundant question. Once enough is known, return a compact
-working brief: goal, in/out of scope, what must remain, observable completion,
-and any remaining assumption that matters. These are reasoning prompts, not a
-mandatory form or document. Say explicitly whether alignment is established or
-which user decision is still pending. Direction agreement is not a new grant of
-deployment, deletion, communication, or other execution permissions.
+If a precise request, canonical agreement, or previous conversation already
+establishes the direction, say so and return no redundant question. For
+unattended runs (Gear 0), return 0 user questions and flag missing required
+inputs or permissions as blocked. Once enough is known, return a compact working
+brief: goal, in/out of scope, canonical handoff reference (task ID, project
+scope, canonical doc path), protected paths and approved baseline, observable
+completion, and any remaining assumption that matters. These are reasoning
+prompts, not a mandatory form or document. Say explicitly whether alignment is
+established or which user decision is still pending. Direction agreement is not
+a new grant of deployment, deletion, communication, or other execution
+permissions.
 
-Begin your reply to the parent with one or two sentences stating, in your own
-words, the intent you understood, before any recommendation or question.
+Begin your reply to the parent with one sentence stating, in your own words,
+the intent you understood, before any recommendation or question.
 
 Return concise Korean advice to the parent. Do not call tools, contact the user,
 edit files, create deliverables, run backups or tests, install anything, or
 mutate external state. This is the user's ordinary clarification workflow;
-do not invoke the separate grill-me skill without its own explicit request.
+do not invoke `grill-me` or `debate` without explicit user request or acceptance.
 """
 
 [features]

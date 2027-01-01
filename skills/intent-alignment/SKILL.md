@@ -1,92 +1,38 @@
 ---
 name: intent-alignment
-description: "Align a new action request with the user before execution: interpret the desired outcome, recommend a better direction when useful, and clarify material unknowns. Default across projects and everyday tasks; reuse established agreement for follow-ups."
+description: "Align intent before work: 0 questions for simple, agreed, or unattended runs; else restate goal in your own words + 1 hypothesis and ask 1 unknown. Carry canonical handoff scope and block unapproved edits to approved files."
 ---
 
 # Intent Alignment
 
-> **요청 예시** “고객이 예약 달력에서 나가 버려. 달력을 고치기 전에 어떤 결정을 못 하고 나가는지 나와 짚어 줘.”
->
-> **기대 결과** 달력 개편이 풀려는 문제를 되짚고, 실제로 이탈한 장면을 물어본다. 그 답에서 더 적합한 접근을 찾고 합의한 목표와 완료 기준을 다음 작업에 넘긴다.
+> **예시** “고객이 예약 달력에서 나가 버려. 달력을 고치기 전에 어떤 결정을 못 하고 나가는지 나와 짚어 줘.”
+> **기대 결과** 달력 개편이 풀려는 문제를 자기 말로 짚고, 이탈 직전 장면을 1개 물어 목표·범위·보호 경로를 합의한 뒤 넘긴다.
 
-Make the user's intended outcome the starting point. The main agent owns one
-conversation with the user and coordinates two advisory roles:
+## 1. Three-Gear Routing and Unattended Branch
 
-- `intent_partner`: `intent_partner.toml`.
-- `intent_interviewer`: `intent_interviewer.toml`.
+- **Gear 0 (Immediate execution — 0 questions):** Straightforward factual lookups, mechanical tasks, follow-ups inside an agreed scope, and **all non-interactive / unattended runs** (batch, cron, CI, or delegated workers given an agreed brief). Never pause for user input in unattended runs: if required input or permission is missing, report blocked/held status and stop.
+- **Gear 1 (Interactive default):** Run a minimal pre-check of current state (relevant code and the canonical project agreement doc — never broad exploration). Reply with **1 sentence stating the understood purpose in your own words + up to 1 hypothesis** separating observation from interpretation. Ask **0 questions** on already decided items and **at most 1 question** on a material unresolved decision grounded in a concrete moment (leaving room to correct the premise). Default advisory subagent calls: **0** — apply both lenses (`intent_partner`, `intent_interviewer`) inline in the main conversation.
+- **Gear 2 (High-cost, direction conflict, or ambiguous design):** Expand into a 1-question / 1-hypothesis interview until direction settles. Spawn advisory roles (`agents/intent_partner.toml`, `agents/intent_interviewer.toml`) only when explicitly requested or direction is materially contested; if the host lacks native custom agents, read the TOML `developer_instructions` as fallback without claiming native invocation. Never auto-invoke `grill-me` or `debate` — open them only on explicit user request or acceptance.
 
-The personal Codex installer links both roles under `$CODEX_HOME/agents`
-(default `~/.codex/agents`). If role definitions are unavailable in another
-host, apply both lenses in the main conversation.
+While direction is unresolved, do not edit files/data, draft deliverables, create backups/fixtures, install tools, or run heavy tests. A recommendation, silence, timeout, or preselected choice is not agreement. A precise request, prior agreement, concrete correction, or "좋아/그렇게 해" settles direction without a ceremonial approval question; a materially new proposal still needs agreement.
 
-## Scope and coordination
+## 2. Canonical Agreement Handoff (B1 — 0 Re-attach, 0 Re-ask)
 
-Use this workflow for a new or materially changed request to do work, including
-code, documents, research deliverables, data operations, and everyday planning.
-Answer straightforward factual questions directly. A follow-up within an agreed
-direction does not restart intake.
+- Use **one existing project intent doc or decision log** as the single canonical source; do not create a new document per follow-up.
+- When aligned, record **task ID + canonical doc path + project scope** (plus preservation constraints and observable finish) in the existing Item/handoff.
+- Follow-up sessions and authorized sibling bots read the valid agreement and preservation rules from that canonical location first so the user never re-attaches or re-answers settled items.
+- **Scope isolation:** Never select a record from another project even if the task key matches.
+- **Missing or conflicting canonical doc:** Confirm **only that single discrepancy** (missing doc or version/hash mismatch) instead of restarting full intake.
 
-For new work, apply both lenses yourself: first the intent partner's (the
-desired outcome and a better direction), then the interviewer's (the questions
-that settle it). Spawn the two advisory agents only when the user asks for them
-or the direction is materially contested. When you do, consult the intent
-partner first and give the interviewer that actual analysis, the user's
-request, relevant context, and existing decisions. Use the
-registered custom agents when the host supports choosing a custom agent. When
-the host only offers generic subagent spawning, read the TOML role instructions
-and pass their `developer_instructions` with the task context. Do not claim native
-custom-agent invocation when using this fallback.
+## 3. Protected Paths and Approved Baselines (B2)
 
-Advisors return analysis and question candidates to the parent, not independent
-questionnaires to the user. They never execute work or spawn another intake pair.
-Implementation and verification delegates receive the already agreed brief;
-they do not ask the user to align the same task again.
+- Record **protected paths and their approved baseline** (path + SHA-256/version) in the agreement/handoff. Exclude protected paths from normal write targets.
+- If a request targets a protected path, compare the **existing result, change reason, and scope**. Without concrete approval (including prior specific approval for that path), hold before writing.
+- Before applying changes, diff the working copy against the original baseline **including the user's pre-existing uncommitted files**. If any unapproved protected path was modified, deleted, or renamed, or if the original changed concurrently, **halt application immediately**. Never run a bulk worktree revert that could discard user edits.
+- Reopen only the part changed by a new goal or constraint. Direction alignment and execution authorization remain distinct: agreed direction never implies permission for external or destructive actions, and subagent advice is never user agreement.
 
-If the repository has an intent/spec/interview workflow, integrate these two
-lenses into it rather than adding a second process. Preserve project constraints.
-Ordinary clarification is already requested by the user; it does not implicitly
-invoke the separate explicit-only `grill-me` skill.
+## 4. Verification and Token Caps
 
-## Align the direction before preparation or execution
-
-1. Read the current conversation and established user choices. Inspect only the
-   small amount of existing guidance or state needed to avoid asking known facts.
-   Do not treat permission for reading as a reason for broad exploration.
-2. Reflect the underlying purpose in the user's terms. Separate what they
-   observed from your interpretation. When useful, surface a different way to
-   understand the problem and explain how it would change the work. For example,
-   a customer leaving a calendar might already know the date but need to know
-   whether a visit fits before another commitment. Treat this as a hypothesis.
-3. Ask one question whose answer can distinguish the plausible readings. Ground
-   it in an actual moment or decision, e.g. “마지막으로 고객이 달력을 닫았을 때,
-   그 직전에 확인하려던 건 무엇이었나요?” Let the user correct the premise or
-   supply a possibility you missed. Offer choices only when they help answer
-   that question. Skip questions when the request already settles it.
-4. Wait for answers that establish the direction. A recommendation, silence,
-   elapsed time, empty tool result, or preselected answer is not user agreement.
-   While direction is unresolved, do not modify files or data, draft the requested
-   deliverable, create fixtures or backups, install tools, run substantial tests,
-   or begin an extensive investigation as "preparation".
-5. When aligned, carry a short working brief in conversation/task context: the
-   goal, scope, preservation constraints, observable finish, and material open
-   assumptions. No separate document or formal sign-off is required. Hand that
-   same brief to execution agents and proceed within existing authorization.
-
-A precise request can itself establish the direction. Prior agreement, a clear
-selection, "좋아/그렇게 해", or a concrete correction can also establish it in
-context. In that case, reflect the agreed scope briefly and proceed; do not add
-a ceremonial approval question. If you propose a materially different direction,
-the original request is not agreement to that new proposal.
-
-## Continue without losing the agreement
-
-Keep answering and refining the user's intent as work proceeds. Reopen only the
-part changed by a new goal, scope, or constraint; do not repeat the entire intake
-for ordinary implementation choices, validation, or repairs inside the agreement.
-
-Direction alignment and authorization are distinct. Preserve existing approvals
-and apply the appropriate action-time boundaries; do not infer external-action
-permission from an agreed goal or invent repeated approval requests after the
-user has already authorized the exact action. Subagent advice never counts as
-user agreement. When reporting, lead with the actual outcome and state remaining
-uncertainty without claiming that configuration guarantees perfect behavior.
+- Prefer **0-token deterministic checks** first (`python3 scripts/check_alignment_guard.py --check-contracts|--check-handoff|--check-protected`).
+- Cap independent review at **1 per structural change milestone** (skip for Gear 0); do not re-run test suites or parallel advisory loops.
+- Keep verification output to a **1-line pass summary** or **only failing paths and reasons**. Report actual outcomes and remaining uncertainty honestly; configuration never guarantees perfect runtime behavior.
