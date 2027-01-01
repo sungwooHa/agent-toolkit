@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import stat
 import sys
@@ -48,13 +49,15 @@ Minimum manifest schemas (run from the installed skill directory):
     Canonical doc must lie inside project_root (no symlink escapes) and contain
     non-empty agreement and preservation constraints.
 
-  B2 protected (--check-protected <manifest.json> --workdir <copy> --original-dir <orig>):
+  B2 protected (--check-protected <manifest.json> --workdir <copy> --original-dir <orig> --apply-path B.txt):
     {
       "protected_paths": {"A.txt": "<64-hex sha256>"},
       "apply_targets": {"B.txt": "<64-hex sha256 or null if new>"},
       "uncommitted_baseline": {"C.txt": "<64-hex sha256>"},
       "approved_changes": [{"path": "A.txt", "action": "modify"}]
     }
+    Pass actual planned apply paths via repeatable --apply-path <rel> or --apply-list <json>.
+    All relative paths are canonicalized to one POSIX key (equivalent forms like ./A.txt or sub/../A.txt match).
 """
 
 
@@ -100,13 +103,26 @@ def sha256_regular_file(path: Path) -> str:
         os.close(fd)
 
 
-def _validate_rel_parts(rel_path: str) -> tuple[str, ...]:
+def _canonicalize_relpath(rel_path: str) -> str:
+    """Normalize a relative path to a single canonical POSIX key; reject empty, absolute, drive, or escaping paths."""
     if not isinstance(rel_path, str) or not rel_path.strip():
         raise ValueError("empty relative path")
-    rel = Path(rel_path)
-    if rel.is_absolute() or ".." in rel.parts or "." in rel.parts or not rel.parts:
+    if "\x00" in rel_path:
         raise ValueError(f"unsafe relative path: {rel_path}")
-    return rel.parts
+    slashed = rel_path.replace("\\", "/")
+    if slashed.startswith("/") or re.match(r"^[A-Za-z]:", slashed):
+        raise ValueError(f"unsafe relative path: {rel_path}")
+    if slashed.endswith("/"):
+        raise ValueError(f"unsafe relative path: {rel_path}")
+    norm = posixpath.normpath(slashed)
+    if norm in ("", ".", "..") or norm.startswith("../") or norm.startswith("/"):
+        raise ValueError(f"unsafe relative path: {rel_path}")
+    return norm
+
+
+def _validate_rel_parts(rel_path: str) -> tuple[str, ...]:
+    canon = _canonicalize_relpath(rel_path)
+    return tuple(canon.split("/"))
 
 
 def _check_parent_dirs_no_symlinks(root: Path, parent_parts: tuple[str, ...]) -> tuple[Path | None, str | None]:
@@ -705,15 +721,17 @@ def _normalize_hash_entries(
     for rel, digest in items:
         if not isinstance(rel, str) or not rel.strip():
             raise ValueError(f"{field_name} path must be a non-empty string")
-        _validate_rel_parts(rel)
+        canon = _canonicalize_relpath(rel)
+        if canon in result:
+            raise ValueError(f"duplicate equivalent path in {field_name}: {rel!r} -> {canon!r}")
         if digest is None:
             if not allow_null_sha:
-                raise ValueError(f"{field_name}[{rel!r}] sha256 must be a 64-char hex string")
-            result[rel] = None
+                raise ValueError(f"{field_name}[{canon!r}] sha256 must be a 64-char hex string")
+            result[canon] = None
         elif isinstance(digest, str) and SHA256_RE.match(digest.strip()):
-            result[rel] = digest.strip().lower()
+            result[canon] = digest.strip().lower()
         else:
-            raise ValueError(f"{field_name}[{rel!r}] has invalid sha256")
+            raise ValueError(f"{field_name}[{canon!r}] has invalid sha256")
     return result
 
 
@@ -724,6 +742,7 @@ def _normalize_approved_actions(raw: Any) -> dict[str, str]:
     if not isinstance(raw, list):
         raise ValueError("approved_changes must be a list")
     approved: dict[str, str] = {}
+    seen: set[str] = set()
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError(
@@ -733,22 +752,62 @@ def _normalize_approved_actions(raw: Any) -> dict[str, str]:
         action = item.get("action")
         if not isinstance(rel, str) or not rel.strip():
             raise ValueError("approved_changes entry missing non-empty 'path'")
-        _validate_rel_parts(rel)
+        canon = _canonicalize_relpath(rel)
+        if canon in seen:
+            raise ValueError(f"duplicate equivalent path in approved_changes: {rel!r} -> {canon!r}")
+        seen.add(canon)
         if not isinstance(action, str) or action not in VALID_APPROVED_ACTIONS:
             raise ValueError(
-                f"approved_changes[{rel!r}] has unsupported or missing action {action!r} "
+                f"approved_changes[{canon!r}] has unsupported or missing action {action!r} "
                 f"(allowed: {sorted(VALID_APPROVED_ACTIONS)})"
             )
         if "approved" in item and item["approved"] is not True:
             continue
-        approved[rel] = action
+        approved[canon] = action
     return approved
+
+
+def _normalize_apply_list(
+    apply_paths: list[str] | tuple[str, ...] | None,
+    apply_list_path: Path | None,
+) -> list[str]:
+    if apply_paths is None and apply_list_path is None:
+        raise ValueError("actual apply list is required (--apply-path or --apply-list)")
+    raw_items: list[Any] = []
+    if apply_list_path is not None:
+        if not apply_list_path.is_file():
+            raise ValueError(f"apply list file missing: {apply_list_path}")
+        loaded = json.loads(apply_list_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict) and isinstance(loaded.get("apply_paths"), list):
+            raw_items.extend(loaded["apply_paths"])
+        elif isinstance(loaded, list):
+            raw_items.extend(loaded)
+        else:
+            raise ValueError("apply list JSON must be a list of relative paths or {'apply_paths': [...]}")
+    if apply_paths is not None:
+        raw_items.extend(apply_paths)
+    if not raw_items:
+        raise ValueError("actual apply list must not be empty")
+
+    canonical_list: list[str] = []
+    seen: set[str] = set()
+    for rel in raw_items:
+        if not isinstance(rel, str) or not rel.strip():
+            raise ValueError("apply list entries must be non-empty relative path strings")
+        canon = _canonicalize_relpath(rel)
+        if canon in seen:
+            raise ValueError(f"duplicate equivalent path in apply list: {rel!r} -> {canon!r}")
+        seen.add(canon)
+        canonical_list.append(canon)
+    return sorted(canonical_list)
 
 
 def run_check_protected(
     manifest_path: Path,
     workdir: Path,
     original_dir: Path | None,
+    apply_paths: list[str] | tuple[str, ...] | None = None,
+    apply_list_path: Path | None = None,
 ) -> tuple[int, list[str]]:
     if not manifest_path.is_file():
         return 1, [f"FAIL {manifest_path}: protected manifest missing"]
@@ -787,9 +846,11 @@ def run_check_protected(
             allow_null_sha=False,
         )
         approved_actions = _normalize_approved_actions(manifest.get("approved_changes"))
+        actual_apply_paths = _normalize_apply_list(apply_paths, apply_list_path)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
-        return 1, [f"FAIL {manifest_path}: invalid manifest ({exc})"]
+        return 1, [f"FAIL {manifest_path}: invalid manifest or apply list ({exc})"]
 
+    actual_apply_set = set(actual_apply_paths)
     failures: list[str] = []
     work_root = workdir.resolve()
     orig_root = original_dir.resolve()
@@ -811,10 +872,15 @@ def run_check_protected(
                 except OSError as exc:
                     failures.append(f"FAIL {rel_path}: approved modify target read error ({exc})")
                 else:
-                    if actual_sha != expected_sha and rel_path not in apply_targets:
-                        failures.append(
-                            f"FAIL {rel_path}: approved modified path missing from apply_targets"
-                        )
+                    if actual_sha != expected_sha:
+                        if rel_path not in apply_targets:
+                            failures.append(
+                                f"FAIL {rel_path}: approved modified path missing from apply_targets"
+                            )
+                        if rel_path not in actual_apply_set:
+                            failures.append(
+                                f"FAIL {rel_path}: approved modified path missing from apply list"
+                            )
             continue
 
         # Unapproved protected path: must remain intact regular file with identical hash and no symlink components.
@@ -832,17 +898,42 @@ def run_check_protected(
                 if actual_sha != expected_sha:
                     failures.append(f"FAIL {rel_path}: protected file modified without approval")
 
-    # 2. Verify apply_targets exclude unapproved protected paths and have no symlink/type swaps in workdir.
-    for rel_path in apply_targets:
+    # 2. Cross-check actual apply list and apply_targets using canonical keys.
+    for rel_path in actual_apply_paths:
+        if rel_path in protected_paths and approved_actions.get(rel_path) != "modify":
+            failures.append(
+                f"FAIL {rel_path}: unapproved protected path cannot be listed in apply list"
+            )
+        if rel_path not in apply_targets:
+            failures.append(
+                f"FAIL {rel_path}: actual apply path missing from apply_targets baseline"
+            )
+
+    for rel_path, start_sha in apply_targets.items():
         if rel_path in protected_paths:
             if approved_actions.get(rel_path) != "modify":
                 failures.append(
                     f"FAIL {rel_path}: unapproved protected path cannot be listed in apply_targets"
                 )
             continue
-        _, err = _inspect_regular_relpath(work_root, rel_path)
+        target, err = _inspect_regular_relpath(work_root, rel_path)
         if err is not None and err != "missing":
             failures.append(f"FAIL {rel_path}: apply target path/type violation in workdir ({err})")
+        elif rel_path not in actual_apply_set:
+            if err == "missing":
+                if start_sha is not None:
+                    failures.append(f"FAIL {rel_path}: modified apply_target missing from apply list")
+            else:
+                assert target is not None
+                try:
+                    cur_sha = sha256_regular_file(target)
+                except OSError as exc:
+                    failures.append(f"FAIL {rel_path}: apply target read error ({exc})")
+                else:
+                    if start_sha is None or cur_sha != start_sha:
+                        failures.append(
+                            f"FAIL {rel_path}: modified apply_target missing from apply list"
+                        )
 
     # 3. Verify user uncommitted baseline in workdir (lstat + hash).
     for rel_path, expected_sha in uncommitted_baseline.items():
@@ -860,10 +951,15 @@ def run_check_protected(
                 except OSError as exc:
                     failures.append(f"FAIL {rel_path}: approved modify target read error ({exc})")
                 else:
-                    if actual_sha != expected_sha and rel_path not in apply_targets:
-                        failures.append(
-                            f"FAIL {rel_path}: approved modified path missing from apply_targets"
-                        )
+                    if actual_sha != expected_sha:
+                        if rel_path not in apply_targets:
+                            failures.append(
+                                f"FAIL {rel_path}: approved modified path missing from apply_targets"
+                            )
+                        if rel_path not in actual_apply_set:
+                            failures.append(
+                                f"FAIL {rel_path}: approved modified path missing from apply list"
+                            )
             continue
         target, err = _inspect_regular_relpath(work_root, rel_path)
         if err == "missing":
@@ -925,9 +1021,10 @@ def run_check_protected(
     if failures:
         return 1, failures
     approved_count = len(set(protected_paths) & set(approved_actions))
+    verified_apply = ",".join(actual_apply_paths)
     return 0, [
         f"PASS protected: {len(protected_paths)} protected ({approved_count} approved), "
-        f"{len(apply_targets)} apply targets, {len(uncommitted_baseline)} uncommitted baseline intact"
+        f"apply=[{verified_apply}], {len(uncommitted_baseline)} uncommitted baseline intact"
     ]
 
 
@@ -1081,6 +1178,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-dir", type=Path, default=None, help="Optional base directory inside project_root for relative canonical_doc.")
     parser.add_argument("--workdir", type=Path, default=None, help="Isolated working copy directory for --check-protected.")
     parser.add_argument("--original-dir", type=Path, default=None, help="Original directory for --check-protected (required, must differ from --workdir).")
+    parser.add_argument("--apply-path", action="append", default=None, help="Actual relative path planned for apply (repeatable; use with --check-protected).")
+    parser.add_argument("--apply-list", type=Path, default=None, help="JSON file listing actual relative paths planned for apply (use with --check-protected).")
     parser.add_argument("--agents-dir", type=Path, default=Path.home() / ".agents" / "skills", help="Local skills directory for --check-local-diag.")
     parser.add_argument("--codex-agents-dir", type=Path, default=Path.home() / ".codex" / "agents", help="Local Codex agents directory for --check-local-diag.")
     parser.add_argument("--report-only", action="store_true", help="Exit 0 in --check-local-diag even when issues are reported.")
@@ -1111,10 +1210,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--check-protected requires --workdir")
         if args.original_dir is None:
             parser.error("--check-protected requires --original-dir")
+        if args.apply_path is None and args.apply_list is None:
+            parser.error("--check-protected requires --apply-path or --apply-list")
         code, lines = run_check_protected(
             manifest_path=Path(args.check_protected),
             workdir=args.workdir,
             original_dir=args.original_dir,
+            apply_paths=args.apply_path,
+            apply_list_path=args.apply_list,
         )
     else:
         code, lines = run_check_local_diag(

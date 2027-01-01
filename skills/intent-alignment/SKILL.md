@@ -36,5 +36,5 @@ While direction is unresolved, do not edit files/data, draft deliverables, creat
 - Run **0-token deterministic checks** from the installed skill dir (`python3 scripts/check_alignment_guard.py --help` prints B1/B2 schemas):
   - `python3 scripts/check_alignment_guard.py --check-contracts --mode standalone` (or `--mode repo` in the toolkit repo)
   - `python3 scripts/check_alignment_guard.py --check-handoff <manifest.json> --project-root <root>`
-  - `python3 scripts/check_alignment_guard.py --check-protected <manifest.json> --workdir <copy> --original-dir <orig>`
+  - `python3 scripts/check_alignment_guard.py --check-protected <manifest.json> --workdir <copy> --original-dir <orig> --apply-path <rel>` (or `--apply-list <paths.json>`)
 - Cap independent review at **1 per structural milestone** (skip for Gear 0); do not re-run test suites or parallel advisory loops. Output **1-line pass** or **failing paths and reasons only**, and report outcomes and uncertainty honestly.

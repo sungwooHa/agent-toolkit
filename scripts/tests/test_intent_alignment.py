@@ -171,7 +171,7 @@ class InstallerTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(help_proc.returncode, 0)
-            for field in ("project_root", "expected_version", "apply_targets", "uncommitted_baseline", "approved_changes"):
+            for field in ("project_root", "expected_version", "apply_targets", "uncommitted_baseline", "approved_changes", "--apply-path", "--apply-list"):
                 self.assertIn(field, help_proc.stdout)
 
     def test_orca_existing_destination_refused_and_preserved(self):
@@ -676,9 +676,10 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             orig_before = _snapshot_tree(orig)
             work_before = _snapshot_tree(work)
 
-            code, lines = guard.run_check_protected(manifest, work, orig)
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
             self.assertEqual(code, 0, lines)
             self.assertTrue(lines[0].startswith("PASS protected:"))
+            self.assertIn("apply=[B.txt]", lines[0])
             # Read-only immutability on PASS case as well
             self.assertEqual(_snapshot_tree(orig), orig_before)
             self.assertEqual(_snapshot_tree(work), work_before)
@@ -686,22 +687,34 @@ class ProtectedPathsB2Tests(unittest.TestCase):
     def test_original_dir_required_and_must_differ_from_workdir(self):
         with tempfile.TemporaryDirectory() as tmp:
             orig, work, manifest, _ = self._setup_workspace(Path(tmp))
-            code_none, lines_none = guard.run_check_protected(manifest, work, None)
+            code_none, lines_none = guard.run_check_protected(manifest, work, None, apply_paths=["B.txt"])
             self.assertEqual(code_none, 1)
             self.assertIn("--original-dir is required", lines_none[0])
 
-            code_same, lines_same = guard.run_check_protected(manifest, orig, orig)
+            code_same, lines_same = guard.run_check_protected(manifest, orig, orig, apply_paths=["B.txt"])
             self.assertEqual(code_same, 1)
             self.assertIn("distinct directories", lines_same[0])
 
-    def test_missing_required_manifest_sections_fail(self):
+    def test_missing_required_manifest_sections_and_apply_list_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
             orig, work, manifest, base = self._setup_workspace(Path(tmp))
+            # Missing actual apply list fails
+            code_no_apply, lines_no_apply = guard.run_check_protected(manifest, work, orig)
+            self.assertEqual(code_no_apply, 1)
+            self.assertIn("actual apply list is required", lines_no_apply[0])
+
+            # Empty actual apply list fails
+            code_empty_apply, lines_empty_apply = guard.run_check_protected(
+                manifest, work, orig, apply_paths=[]
+            )
+            self.assertEqual(code_empty_apply, 1)
+            self.assertIn("actual apply list must not be empty", lines_empty_apply[0])
+
             for missing_key in ("protected_paths", "apply_targets", "uncommitted_baseline"):
                 bad = dict(base)
                 del bad[missing_key]
                 manifest.write_text(json.dumps(bad), encoding="utf-8")
-                code, lines = guard.run_check_protected(manifest, work, orig)
+                code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
                 self.assertEqual(code, 1, f"expected failure when {missing_key} missing")
                 self.assertIn(missing_key, lines[0])
 
@@ -710,9 +723,82 @@ class ProtectedPathsB2Tests(unittest.TestCase):
                 bad = dict(base)
                 bad[empty_key] = {}
                 manifest.write_text(json.dumps(bad), encoding="utf-8")
-                code, lines = guard.run_check_protected(manifest, work, orig)
+                code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
                 self.assertEqual(code, 1, f"expected failure when {empty_key} empty")
                 self.assertIn("must not be empty", lines[0])
+
+    def test_actual_apply_list_missing_general_file_from_apply_targets_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig, work, manifest, _ = self._setup_workspace(root)
+            (work / "B.txt").write_text("editable B v2\n", encoding="utf-8")
+            (work / "extra.txt").write_text("new general file\n", encoding="utf-8")
+
+            # Via --apply-path
+            code, lines = guard.run_check_protected(
+                manifest, work, orig, apply_paths=["B.txt", "extra.txt"]
+            )
+            self.assertEqual(code, 1)
+            self.assertTrue(
+                any("extra.txt" in l and "missing from apply_targets baseline" in l for l in lines),
+                lines,
+            )
+
+            # Via --apply-list JSON file
+            apply_json = root / "apply_list.json"
+            apply_json.write_text(json.dumps(["B.txt", "extra.txt"]), encoding="utf-8")
+            code_list, lines_list = guard.run_check_protected(
+                manifest, work, orig, apply_list_path=apply_json
+            )
+            self.assertEqual(code_list, 1)
+            self.assertTrue(
+                any("extra.txt" in l and "missing from apply_targets baseline" in l for l in lines_list),
+                lines_list,
+            )
+
+    def test_canonical_path_keys_block_equivalent_unapproved_protected_paths_and_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1) Unapproved protected file via ./A.txt and sub/../A.txt in apply_targets (unchanged bytes) fails
+            for alias in ("./A.txt", "sub/../A.txt", "sub\\..\\A.txt"):
+                orig, work, manifest, data = self._setup_workspace(root / f"target_{abs(hash(alias))}")
+                data["apply_targets"][alias] = _sha256(orig / "A.txt")
+                manifest.write_text(json.dumps(data), encoding="utf-8")
+                code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
+                self.assertEqual(code, 1, f"expected failure for alias {alias!r}")
+                self.assertTrue(
+                    any("A.txt" in l and "unapproved protected path cannot be listed in apply_targets" in l for l in lines),
+                    lines,
+                )
+
+            # 2) Unapproved protected file via ./A.txt and sub/../A.txt in actual apply list (unchanged bytes) fails
+            for alias in ("./A.txt", "sub/../A.txt"):
+                orig, work, manifest, _ = self._setup_workspace(root / f"list_{abs(hash(alias))}")
+                code, lines = guard.run_check_protected(
+                    manifest, work, orig, apply_paths=["B.txt", alias]
+                )
+                self.assertEqual(code, 1, f"expected failure for apply list alias {alias!r}")
+                self.assertTrue(
+                    any("A.txt" in l and "unapproved protected path cannot be listed in apply list" in l for l in lines),
+                    lines,
+                )
+
+            # 3) Duplicate equivalent path spellings in same section or apply list are rejected
+            orig_dup, work_dup, manifest_dup, data_dup = self._setup_workspace(root / "dup_manifest")
+            data_dup["protected_paths"]["./A.txt"] = _sha256(orig_dup / "A.txt")
+            manifest_dup.write_text(json.dumps(data_dup), encoding="utf-8")
+            code_dup, lines_dup = guard.run_check_protected(
+                manifest_dup, work_dup, orig_dup, apply_paths=["B.txt"]
+            )
+            self.assertEqual(code_dup, 1)
+            self.assertIn("duplicate equivalent path", lines_dup[0])
+
+            orig_dup2, work_dup2, manifest_dup2, _ = self._setup_workspace(root / "dup_apply")
+            code_dup2, lines_dup2 = guard.run_check_protected(
+                manifest_dup2, work_dup2, orig_dup2, apply_paths=["B.txt", "sub/../B.txt"]
+            )
+            self.assertEqual(code_dup2, 1)
+            self.assertIn("duplicate equivalent path", lines_dup2[0])
 
     def test_concurrent_original_change_on_apply_target_B_and_C_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -721,7 +807,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             orig, work, manifest, _ = self._setup_workspace(root / "case_B")
             (work / "B.txt").write_text("editable B v2\n", encoding="utf-8")
             (orig / "B.txt").write_text("concurrent edit on original B\n", encoding="utf-8")
-            code, lines = guard.run_check_protected(manifest, work, orig)
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
             self.assertEqual(code, 1)
             self.assertTrue(any("B.txt" in l and "concurrent original change" in l for l in lines), lines)
 
@@ -729,7 +815,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             orig2, work2, manifest2, _ = self._setup_workspace(root / "case_C")
             (work2 / "B.txt").write_text("editable B v2\n", encoding="utf-8")
             (orig2 / "C.txt").write_text("user edited C concurrently\n", encoding="utf-8")
-            code2, lines2 = guard.run_check_protected(manifest2, work2, orig2)
+            code2, lines2 = guard.run_check_protected(manifest2, work2, orig2, apply_paths=["B.txt"])
             self.assertEqual(code2, 1)
             self.assertTrue(any("C.txt" in l and "concurrent original change" in l for l in lines2), lines2)
 
@@ -739,7 +825,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             # 1) Modify A
             orig, work, manifest, _ = self._setup_workspace(root / "case_mod")
             (work / "A.txt").write_text("unauthorized edit\n", encoding="utf-8")
-            code, lines = guard.run_check_protected(manifest, work, orig)
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
             self.assertEqual(code, 1)
             self.assertTrue(any("A.txt" in l and "modified without approval" in l for l in lines), lines)
             self.assertEqual((work / "C.txt").read_text(encoding="utf-8"), "user uncommitted C\n")
@@ -757,7 +843,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
                 return real_hash(path)
 
             with patch.object(guard, "sha256_regular_file", side_effect=spy_hash):
-                code, lines = guard.run_check_protected(manifest, work, orig)
+                code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
             self.assertEqual(code, 1)
             self.assertTrue(any("A.txt: protected file deleted or moved without approval" in l for l in lines), lines)
             self.assertNotIn(unrelated.resolve(), hashed_paths)
@@ -769,7 +855,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             (work / "A.txt").rename(renamed)
             hashed_paths.clear()
             with patch.object(guard, "sha256_regular_file", side_effect=spy_hash):
-                code, lines = guard.run_check_protected(manifest, work, orig)
+                code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
             self.assertEqual(code, 1)
             self.assertTrue(any("A.txt: protected file deleted or moved without approval" in l for l in lines), lines)
             self.assertNotIn(renamed.resolve(), hashed_paths)
@@ -783,7 +869,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             clone.write_text("approved A v1\n", encoding="utf-8")
             (work / "A.txt").unlink()
             (work / "A.txt").symlink_to(clone)
-            code, lines = guard.run_check_protected(manifest, work, orig)
+            code, lines = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
             self.assertEqual(code, 1)
             self.assertTrue(any("A.txt" in l and "symlink replacement detected" in l for l in lines), lines)
 
@@ -792,7 +878,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             real_nested = work2 / "nested_real"
             (work2 / "nested").rename(real_nested)
             (work2 / "nested").symlink_to(real_nested)
-            code2, lines2 = guard.run_check_protected(manifest2, work2, orig2)
+            code2, lines2 = guard.run_check_protected(manifest2, work2, orig2, apply_paths=["B.txt"])
             self.assertEqual(code2, 1)
             self.assertTrue(any("nested/P.txt" in l and "parent path component 'nested' replaced with symlink" in l for l in lines2), lines2)
 
@@ -802,7 +888,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             orig_clone.write_text("approved A v1\n", encoding="utf-8")
             (orig3 / "A.txt").unlink()
             (orig3 / "A.txt").symlink_to(orig_clone)
-            code3, lines3 = guard.run_check_protected(manifest3, work3, orig3)
+            code3, lines3 = guard.run_check_protected(manifest3, work3, orig3, apply_paths=["B.txt"])
             self.assertEqual(code3, 1)
             self.assertTrue(any("A.txt" in l and "symlink replacement detected" in l for l in lines3), lines3)
 
@@ -813,7 +899,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             orig, work, manifest, data = self._setup_workspace(root / "case_bare")
             data["approved_changes"] = ["A.txt"]
             manifest.write_text(json.dumps(data), encoding="utf-8")
-            code_bare, lines_bare = guard.run_check_protected(manifest, work, orig)
+            code_bare, lines_bare = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
             self.assertEqual(code_bare, 1)
             self.assertIn("bare paths rejected", lines_bare[0])
 
@@ -822,45 +908,77 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             data_miss["approved_changes"] = [{"path": "A.txt", "action": "modify", "reason": "user approved"}]
             manifest_miss.write_text(json.dumps(data_miss), encoding="utf-8")
             (work_miss / "A.txt").write_text("approved A v2\n", encoding="utf-8")
-            code_miss, lines_miss = guard.run_check_protected(manifest_miss, work_miss, orig_miss)
+            code_miss, lines_miss = guard.run_check_protected(
+                manifest_miss, work_miss, orig_miss, apply_paths=["B.txt"]
+            )
             self.assertEqual(code_miss, 1)
             self.assertTrue(
                 any("A.txt" in l and "missing from apply_targets" in l for l in lines_miss),
                 lines_miss,
             )
 
-            # 3) Unapproved protected path A listed in apply_targets fails even when A bytes are unchanged
+            # 3) Approved modify on A listed in apply_targets but omitted from actual apply list fails
+            orig_om, work_om, manifest_om, data_om = self._setup_workspace(root / "case_omit_apply_list")
+            data_om["approved_changes"] = [{"path": "A.txt", "action": "modify"}]
+            data_om["apply_targets"]["A.txt"] = _sha256(orig_om / "A.txt")
+            manifest_om.write_text(json.dumps(data_om), encoding="utf-8")
+            (work_om / "A.txt").write_text("approved A v2\n", encoding="utf-8")
+            code_om, lines_om = guard.run_check_protected(
+                manifest_om, work_om, orig_om, apply_paths=["B.txt"]
+            )
+            self.assertEqual(code_om, 1)
+            self.assertTrue(
+                any("A.txt" in l and "missing from apply list" in l for l in lines_om),
+                lines_om,
+            )
+
+            # 4) Unapproved protected path A listed in apply_targets fails even when A bytes are unchanged
             orig_unapp, work_unapp, manifest_unapp, data_unapp = self._setup_workspace(root / "case_unapproved_apply")
             data_unapp["apply_targets"]["A.txt"] = _sha256(orig_unapp / "A.txt")
             manifest_unapp.write_text(json.dumps(data_unapp), encoding="utf-8")
-            code_unapp, lines_unapp = guard.run_check_protected(manifest_unapp, work_unapp, orig_unapp)
+            code_unapp, lines_unapp = guard.run_check_protected(
+                manifest_unapp, work_unapp, orig_unapp, apply_paths=["B.txt"]
+            )
             self.assertEqual(code_unapp, 1)
             self.assertTrue(
                 any("A.txt" in l and "unapproved protected path cannot be listed in apply_targets" in l for l in lines_unapp),
                 lines_unapp,
             )
 
-            # 4) Valid concrete {"path": "A.txt", "action": "modify"} WITH A in apply_targets allows regular-file content edit
+            # 5) Approved protected A + general B matching across apply_targets and apply list (canonical keys) pass with immutability
             orig2, work2, manifest2, data2 = self._setup_workspace(root / "case_ok")
-            data2["approved_changes"] = [{"path": "A.txt", "action": "modify", "reason": "user approved"}]
-            data2["apply_targets"]["A.txt"] = _sha256(orig2 / "A.txt")
+            data2["approved_changes"] = [{"path": "./A.txt", "action": "modify", "reason": "user approved"}]
+            data2["apply_targets"]["sub/../A.txt"] = _sha256(orig2 / "A.txt")
             manifest2.write_text(json.dumps(data2), encoding="utf-8")
             (work2 / "A.txt").write_text("approved A v2\n", encoding="utf-8")
-            code_ok, lines_ok = guard.run_check_protected(manifest2, work2, orig2)
+            (work2 / "B.txt").write_text("editable B v2\n", encoding="utf-8")
+            orig2_before = _snapshot_tree(orig2)
+            work2_before = _snapshot_tree(work2)
+            apply_json = root / "case_ok_apply.json"
+            apply_json.write_text(json.dumps(["./A.txt", "B.txt"]), encoding="utf-8")
+
+            code_ok, lines_ok = guard.run_check_protected(
+                manifest2, work2, orig2, apply_list_path=apply_json
+            )
             self.assertEqual(code_ok, 0, lines_ok)
             self.assertIn("1 approved", lines_ok[0])
+            self.assertIn("apply=[A.txt,B.txt]", lines_ok[0])
+            self.assertEqual(_snapshot_tree(orig2), orig2_before)
+            self.assertEqual(_snapshot_tree(work2), work2_before)
 
-            # 5) Concrete modify approval still blocks deletion
+            # 6) Concrete modify approval still blocks deletion
             orig3, work3, manifest3, data3 = self._setup_workspace(root / "case_del")
             data3["approved_changes"] = [{"path": "A.txt", "action": "modify"}]
             data3["apply_targets"]["A.txt"] = _sha256(orig3 / "A.txt")
             manifest3.write_text(json.dumps(data3), encoding="utf-8")
             (work3 / "A.txt").unlink()
-            code_del, lines_del = guard.run_check_protected(manifest3, work3, orig3)
+            code_del, lines_del = guard.run_check_protected(
+                manifest3, work3, orig3, apply_paths=["A.txt", "B.txt"]
+            )
             self.assertEqual(code_del, 1)
             self.assertTrue(any("approved modify target deleted or moved" in l for l in lines_del), lines_del)
 
-            # 6) Concrete modify approval still blocks symlink replacement
+            # 7) Concrete modify approval still blocks symlink replacement
             orig4, work4, manifest4, data4 = self._setup_workspace(root / "case_link")
             data4["approved_changes"] = [{"path": "A.txt", "action": "modify"}]
             data4["apply_targets"]["A.txt"] = _sha256(orig4 / "A.txt")
@@ -869,7 +987,9 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             alt.write_text("approved A v2\n", encoding="utf-8")
             (work4 / "A.txt").unlink()
             (work4 / "A.txt").symlink_to(alt)
-            code_link, lines_link = guard.run_check_protected(manifest4, work4, orig4)
+            code_link, lines_link = guard.run_check_protected(
+                manifest4, work4, orig4, apply_paths=["A.txt", "B.txt"]
+            )
             self.assertEqual(code_link, 1)
             self.assertTrue(any("symlink replacement detected" in l for l in lines_link), lines_link)
 
@@ -880,7 +1000,7 @@ class ProtectedPathsB2Tests(unittest.TestCase):
             orig_before = _snapshot_tree(orig)
             work_before = _snapshot_tree(work)
 
-            code, _ = guard.run_check_protected(manifest, work, orig)
+            code, _ = guard.run_check_protected(manifest, work, orig, apply_paths=["B.txt"])
             self.assertEqual(code, 1)
             self.assertEqual(_snapshot_tree(orig), orig_before)
             self.assertEqual(_snapshot_tree(work), work_before)
