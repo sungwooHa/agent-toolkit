@@ -4,7 +4,8 @@ set -euo pipefail
 
 files=(SKILL.md LICENSE)
 case "${1:-}" in
-  app-scope|bot-memory) ;;
+  app-scope) ;;
+  bot-memory) files+=(scripts/memory_read_gate.py) ;;
   stats) files+=(stats.py) ;;
   debate) files+=(agents/openai.yaml scripts/coverage.py) ;;
   intent-alignment) files+=(agents/openai.yaml agents/intent_partner.toml agents/intent_interviewer.toml scripts/check_alignment_guard.py) ;;
